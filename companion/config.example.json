@@ -1,0 +1,8 @@
+{
+  "host": "claude-gauge.local",
+  "fallback_ip": "",
+  "serial_port": "auto",
+  "interval_sec": 60,
+  "enable_claude": true,
+  "enable_codex": true
+}

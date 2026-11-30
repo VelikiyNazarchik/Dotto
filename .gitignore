@@ -1,0 +1,5 @@
+firmware/.pio/
+.vscode/
+__pycache__/
+*.pyc
+companion/config.json

@@ -1,0 +1,392 @@
+"""Claude Gauge companion: collects Claude Code / Codex usage limits and pushes them
+to the ESP32 display every 60 s (HTTP to claude-gauge.local, fallback IP, or USB Serial).
+
+Only percentages and seconds-until-reset ever leave this PC for the device.
+OAuth tokens are read locally, used only against Anthropic's own API, and never logged.
+
+    pythonw claude_gauge_companion.py            # run forever (background)
+    python  claude_gauge_companion.py --once     # one cycle, print the payload
+    python  claude_gauge_companion.py --dry-run  # collect + print, do not send
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import logging.handlers
+import os
+import socket
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOME = Path.home()
+# Not %LOCALAPPDATA%: writes there from packaged (MSIX) apps get silently redirected.
+APP_DIR = HOME / ".claude-gauge"
+CONFIG_PATH = Path(__file__).with_name("config.json")
+
+DEFAULT_CONFIG = {
+    "host": "claude-gauge.local",
+    "fallback_ip": "",
+    "serial_port": "auto",        # "auto" (find ESP32-C3 by USB id), "COM5", or "" to disable
+    "interval_sec": 60,
+    "claude_credentials": str(HOME / ".claude" / ".credentials.json"),
+    "codex_home": str(Path(os.environ.get("CODEX_HOME", HOME / ".codex"))),
+    "enable_claude": True,
+    "enable_codex": True,
+}
+
+# Values below were taken from the Claude Code 2.1.x binary on this machine (see README).
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
+CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+OAUTH_BETA = "oauth-2025-04-20"
+USER_AGENT = "claude-gauge-companion/1.0"
+ESP_USB_VID = 0x303A
+SINGLE_INSTANCE_PORT = 47863
+
+log = logging.getLogger("claude-gauge")
+
+
+# ----------------------------------------------------------------------------- helpers
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    if CONFIG_PATH.exists():
+        try:
+            cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        except Exception as e:  # noqa: BLE001
+            log.warning("config.json unreadable (%s); using defaults", e)
+    return cfg
+
+
+def http_json(url: str, method="GET", headers=None, body=None, timeout=15):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("User-Agent", USER_AGENT)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status, json.loads(r.read().decode() or "null")
+
+
+def secs_until(iso_or_epoch) -> int | None:
+    if iso_or_epoch is None:
+        return None
+    try:
+        if isinstance(iso_or_epoch, (int, float)):
+            ts = float(iso_or_epoch)
+            if ts > 1e12:
+                ts /= 1000
+        else:
+            ts = datetime.fromisoformat(str(iso_or_epoch).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+    return max(0, int(ts - time.time()))
+
+
+# ----------------------------------------------------------------------------- Claude
+class ClaudeSource:
+    """5-hour and weekly limits, same endpoint Claude Code's /usage uses."""
+
+    def __init__(self, cred_path: str):
+        self.path = Path(cred_path)
+
+    def _read(self) -> dict:
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def _write(self, data: dict):
+        # Atomic replace so Claude Code never sees a half-written file.
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".cred-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, self.path)
+
+    def _refresh(self, stale_access: str) -> str | None:
+        data = self._read()
+        oauth = data.get("claudeAiOauth", {})
+        if oauth.get("accessToken") != stale_access and oauth.get("expiresAt", 0) / 1000 > time.time() + 60:
+            return oauth["accessToken"]  # Claude Code refreshed it meanwhile
+        rt = oauth.get("refreshToken")
+        if not rt:
+            log.warning("Claude: no refresh token; run `claude` and /login")
+            return None
+        try:
+            status, tok = http_json(TOKEN_URL, "POST", body={
+                "grant_type": "refresh_token", "refresh_token": rt, "client_id": CLIENT_ID})
+        except urllib.error.HTTPError as e:
+            log.warning("Claude: token refresh failed: HTTP %s", e.code)
+            return None
+        oauth["accessToken"] = tok["access_token"]
+        if tok.get("refresh_token"):
+            oauth["refreshToken"] = tok["refresh_token"]
+        if tok.get("expires_in"):
+            oauth["expiresAt"] = int((time.time() + int(tok["expires_in"])) * 1000)
+        data["claudeAiOauth"] = oauth
+        self._write(data)
+        log.info("Claude: access token refreshed")
+        return oauth["accessToken"]
+
+    def _usage(self, token: str) -> dict:
+        _, body = http_json(USAGE_URL, headers={
+            "Authorization": f"Bearer {token}", "anthropic-beta": OAUTH_BETA})
+        return body
+
+    def fetch(self) -> dict | None:
+        if not self.path.exists():
+            log.info("Claude: %s not found (log in with Claude Code CLI)", self.path)
+            return None
+        oauth = self._read().get("claudeAiOauth") or {}
+        token = oauth.get("accessToken")
+        if not token:
+            return None
+        if oauth.get("expiresAt", 0) / 1000 < time.time() + 60:
+            token = self._refresh(token)
+            if not token:
+                return None
+        try:
+            u = self._usage(token)
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                log.warning("Claude: usage HTTP %s", e.code)
+                return None
+            token = self._refresh(token)
+            if not token:
+                return None
+            u = self._usage(token)
+        five, week = u.get("five_hour") or {}, u.get("seven_day") or {}
+        return {
+            "name": "CLAUDE",
+            "session_label": "5 год",
+            "session_pct": _pct(five.get("utilization")),
+            "session_reset_sec": secs_until(five.get("resets_at")),
+            "week_pct": _pct(week.get("utilization")),
+            "week_reset_sec": secs_until(week.get("resets_at")),
+        }
+
+
+def _pct(v):
+    return None if v is None else round(float(v), 1)
+
+
+# ----------------------------------------------------------------------------- Codex
+class CodexSource:
+    """Codex CLI writes its latest rate-limit snapshot into session rollout files
+    (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, events of type "token_count")."""
+
+    def __init__(self, codex_home: str):
+        self.home = Path(codex_home)
+
+    def fetch(self) -> dict | None:
+        sessions = self.home / "sessions"
+        if not sessions.is_dir():
+            return None
+        files = sorted(sessions.rglob("rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for f in files[:10]:
+            snap = self._last_snapshot(f)
+            if snap:
+                return snap
+        return None
+
+    def _last_snapshot(self, f: Path) -> dict | None:
+        try:
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+        for line in reversed(lines):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            payload = ev.get("payload") or {}
+            rl = payload.get("rate_limits") or (payload.get("info") or {}).get("rate_limits")
+            if not rl:
+                continue
+            ev_ts = secs_since_epoch(ev.get("timestamp")) or f.stat().st_mtime
+            primary, secondary = rl.get("primary") or {}, rl.get("secondary") or {}
+            s_pct, s_reset = _codex_window(primary, ev_ts)
+            w_pct, w_reset = _codex_window(secondary, ev_ts)
+            win = primary.get("window_minutes")
+            label = f"{round(win / 60)} год" if win else "5 год"
+            return {"name": "CODEX", "session_label": label, "session_pct": s_pct,
+                    "session_reset_sec": s_reset, "week_pct": w_pct, "week_reset_sec": w_reset}
+        return None
+
+
+def secs_since_epoch(iso):
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _codex_window(w: dict, ev_ts: float):
+    if not w or w.get("used_percent") is None:
+        return None, None
+    if w.get("resets_at") is not None:
+        reset = secs_until(w["resets_at"])
+    elif w.get("resets_in_seconds") is not None:
+        reset = max(0, int(ev_ts + w["resets_in_seconds"] - time.time()))
+    else:
+        reset = None
+    pct = round(float(w["used_percent"]), 1)
+    if reset == 0:
+        pct = 0.0  # window already reset since Codex last reported
+    return pct, reset
+
+
+# ----------------------------------------------------------------------------- device
+class Device:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.cached_ip: str | None = None
+
+    def send(self, payload: dict) -> str:
+        body = json.dumps(payload, separators=(",", ":"))
+        for target in self._http_targets():
+            try:
+                req = urllib.request.Request(f"http://{target}/update", data=body.encode(), method="POST",
+                                             headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=6) as r:
+                    if r.status == 200:
+                        return f"http {target}"
+            except Exception as e:  # noqa: BLE001
+                log.debug("http %s failed: %s", target, e)
+                if target == self.cached_ip:
+                    self.cached_ip = None
+        if self._send_serial(body):
+            return "serial"
+        raise RuntimeError("device unreachable (mDNS, fallback IP and USB Serial all failed)")
+
+    def _http_targets(self):
+        targets = []
+        if self.cached_ip:
+            targets.append(self.cached_ip)
+        host = self.cfg.get("host")
+        if host:
+            try:
+                ip = socket.getaddrinfo(host, 80, socket.AF_INET)[0][4][0]
+                if ip not in targets:
+                    targets.append(ip)
+                self.cached_ip = ip
+            except OSError:
+                pass
+        fb = self.cfg.get("fallback_ip")
+        if fb and fb not in targets:
+            targets.append(fb)
+        return targets
+
+    def _send_serial(self, body: str) -> bool:
+        port = self.cfg.get("serial_port")
+        if not port:
+            return False
+        try:
+            import serial
+            from serial.tools import list_ports
+        except ImportError:
+            return False
+        if port == "auto":
+            found = [p.device for p in list_ports.comports() if p.vid == ESP_USB_VID]
+            if not found:
+                return False
+            port = found[0]
+        try:
+            s = serial.Serial()
+            s.port, s.baudrate, s.timeout = port, 115200, 2
+            s.dtr = s.rts = False  # don't toggle the ESP32-C3 reset/boot lines
+            s.open()
+            with s:
+                s.reset_input_buffer()
+                s.write(body.encode() + b"\n")
+                s.flush()
+                deadline = time.time() + 3
+                while time.time() < deadline:
+                    line = s.readline().decode(errors="replace").strip()
+                    if line.startswith("OK"):
+                        return True
+                    if line.startswith("ERR"):
+                        log.warning("serial: device replied %s", line)
+                        return False
+        except Exception as e:  # noqa: BLE001
+            log.debug("serial %s failed: %s", port, e)
+        return False
+
+
+# ----------------------------------------------------------------------------- main
+def collect(cfg: dict) -> dict:
+    providers = []
+    sources = []
+    if cfg.get("enable_claude", True):
+        sources.append(("Claude", ClaudeSource(cfg["claude_credentials"])))
+    if cfg.get("enable_codex", True):
+        sources.append(("Codex", CodexSource(cfg["codex_home"])))
+    for name, src in sources:
+        try:
+            p = src.fetch()
+        except Exception as e:  # noqa: BLE001 — never let one source kill the loop
+            log.warning("%s: %s: %s", name, type(e).__name__, e)
+            p = None
+        if p:
+            providers.append(p)
+    return {"providers": providers}
+
+
+def setup_logging(console: bool):
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    log.setLevel(logging.INFO)
+    fh = logging.handlers.RotatingFileHandler(APP_DIR / "companion.log", maxBytes=512_000,
+                                              backupCount=2, encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(fh)
+    if console and sys.stderr:
+        log.addHandler(logging.StreamHandler())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--once", action="store_true", help="run one cycle and exit")
+    ap.add_argument("--dry-run", action="store_true", help="collect and print, do not send")
+    args = ap.parse_args()
+    setup_logging(console=args.once or args.dry_run)
+    cfg = load_config()
+
+    if args.once or args.dry_run:
+        payload = collect(cfg)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if not args.dry_run:
+            print("sent via", Device(cfg).send(payload))
+        return
+
+    # single instance guard
+    guard = socket.socket()
+    try:
+        guard.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+    except OSError:
+        log.info("another companion instance is already running; exiting")
+        return
+
+    log.info("companion started (interval %ss)", cfg["interval_sec"])
+    dev = Device(cfg)
+    while True:
+        try:
+            payload = collect(cfg)
+            if payload["providers"]:
+                via = dev.send(payload)
+                summary = ", ".join(f"{p['name']} {p['session_pct']}%/{p['week_pct']}%" for p in payload["providers"])
+                log.info("sent via %s: %s", via, summary)
+            else:
+                log.info("no provider data available")
+        except Exception as e:  # noqa: BLE001
+            log.warning("cycle failed: %s", e)
+        time.sleep(max(15, int(cfg["interval_sec"])))
+
+
+if __name__ == "__main__":
+    main()
