@@ -9,14 +9,16 @@ uint32_t bootFreeHeap = 0, bootLargestBlock = 0;
 void setup() {
   Serial.begin(115200);
   initDisplay();
+  configBegin();
   netSetup();
-  schedulerSetup();
+  configApply();
   Serial.printf("Claude Gauge v%s ready, heap %u, sprite %s\n", FW_VERSION, (unsigned)ESP.getFreeHeap(),
                 spr16 ? "16bit" : "8bit");
 }
 
 void loop() {
   netLoop();
+  apiLoop();
   schedulerLoop();
   delay(1);
 }

@@ -1,15 +1,13 @@
-// Network and input: Wi-Fi (WiFiManager portal + own credential storage), mDNS, HTTP API,
-// JSON updates and USB Serial commands, BOOT button Wi-Fi reset.
+// Network and input: Wi-Fi (WiFiManager portal + own credential storage), mDNS,
+// USB Serial commands, BOOT button Wi-Fi reset. The HTTP API lives in api.cpp.
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
-#include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
 
 #include "widget.h"
 
-static WebServer server(80);
 static WiFiManager wm;
 bool portalActive = false;
 static bool mdnsStarted = false;
@@ -69,81 +67,12 @@ static void resetWifiAndRestart() {
   ESP.restart();
 }
 
-// ================================================================ JSON input
-// Data for one widget: {"session_pct":41,...} -> widget `id`.
-static bool applyWidgetData(const char* id, const char* json, size_t len, String& err) {
-  Widget* w = findWidget(id);
-  if (!w) { err = String("unknown widget '") + id + "'"; return false; }
-  JsonDocument doc;
-  DeserializationError e = deserializeJson(doc, json, len);
-  if (e) { err = String("json: ") + e.c_str(); return false; }
-  if (!doc.is<JsonObject>()) { err = "expected a JSON object"; return false; }
-  return w->onData(doc.as<JsonObjectConst>(), err);
-}
-
-// Legacy format (POST /update, JSON line on Serial): {"providers":[{"name":"CLAUDE",...}]}
-// Each provider goes to the widget whose id is its lowercased name.
-static int applyLegacyJson(const char* json, size_t len, String& err) {
-  JsonDocument doc;
-  DeserializationError e = deserializeJson(doc, json, len);
-  if (e) { err = String("json: ") + e.c_str(); return -1; }
-  JsonArrayConst arr = doc["providers"].as<JsonArrayConst>();
-  if (arr.isNull()) { err = "missing 'providers' array"; return -1; }
-  int n = 0;
-  for (JsonObjectConst o : arr) {
-    char id[16];
-    strlcpy(id, o["name"] | "", sizeof id);
-    for (char* c = id; *c; c++) *c = tolower(*c);
-    Widget* w = findWidget(id);
-    String werr;
-    if (w && w->onData(o, werr)) n++;
-    else Serial.printf("legacy: provider '%s' skipped %s\n", id, werr.c_str());
-  }
-  if (n == 0) { err = "no known providers"; return -1; }
-  return n;
-}
-
-// ================================================================ HTTP
-static void handleUpdate() {
-  if (!server.hasArg("plain")) { server.send(400, "application/json", "{\"ok\":false,\"error\":\"empty body\"}"); return; }
-  const String& body = server.arg("plain");
-  String err;
-  int n = applyLegacyJson(body.c_str(), body.length(), err);
-  if (n > 0) {
-    server.send(200, "application/json", String("{\"ok\":true,\"providers\":") + n + "}");
-    Serial.printf("HTTP update: %d providers\n", n);
-  } else {
-    server.send(400, "application/json", String("{\"ok\":false,\"error\":\"") + err + "\"}");
-  }
-}
-
-static void handleRoot() {
-  JsonDocument d;
-  d["device"] = "claude-gauge";
-  d["version"] = FW_VERSION;
-  d["uptime_sec"] = millis() / 1000;
-  d["ip"] = WiFi.localIP().toString();
-  d["rssi"] = WiFi.RSSI();
-  d["has_data"] = anyWidgetHasData();
-  d["screen"] = schedulerCurrent();
-  d["free_heap"] = ESP.getFreeHeap();
-  String out;
-  serializeJson(d, out);
-  server.send(200, "application/json", out);
-}
-
+// ================================================================ network services
 // Started only once the station is connected: while the setup portal runs,
 // WiFiManager owns port 80 and our server would shadow its pages.
 static void startNetServices() {
-  static bool httpStarted = false;
-  if (!httpStarted) {
-    server.on("/", HTTP_GET, handleRoot);
-    server.on("/update", HTTP_POST, handleUpdate);
-    server.onNotFound([] { server.send(404, "text/plain", "not found"); });
-    server.begin();
-    httpStarted = true;
-  }
-  if (!mdnsStarted && MDNS.begin(HOSTNAME)) {
+  apiBegin();
+  if (!mdnsStarted && MDNS.begin(deviceName())) {
     MDNS.addService("http", "tcp", 80);
     mdnsStarted = true;
   }
@@ -155,14 +84,14 @@ static void handleSerialLine(String& line) {
   if (line.isEmpty()) return;
   if (line.startsWith("{")) {
     String err;
-    int n = applyLegacyJson(line.c_str(), line.length(), err);
+    int n = legacyData(line.c_str(), line.length(), err);
     if (n > 0) Serial.printf("OK %d providers\n", n);
     else Serial.printf("ERR %s\n", err.c_str());
   } else if (line.startsWith("DATA ")) {  // DATA <id> <json>
     int sp = line.indexOf(' ', 5);
     String id = line.substring(5, sp < 0 ? line.length() : sp), err;
     const char* json = sp < 0 ? "" : line.c_str() + sp + 1;
-    if (applyWidgetData(id.c_str(), json, strlen(json), err)) Serial.printf("OK %s\n", id.c_str());
+    if (widgetData(id.c_str(), json, strlen(json), err)) Serial.printf("OK %s\n", id.c_str());
     else Serial.printf("ERR %s\n", err.c_str());
   } else if (line.startsWith("SHOW ")) {
     String id = line.substring(5);
@@ -225,14 +154,14 @@ void netSetup() {
   showStatus("Wi-Fi…", "Підключення до мережі");
 
   WiFi.mode(WIFI_STA);
-  WiFi.setHostname(HOSTNAME);
+  WiFi.setHostname(deviceName());
   wm.setConfigPortalBlocking(false);  // keep loop() (USB Serial, display) running during setup
   wm.setConfigPortalTimeout(600);     // close the portal after 10 min, then retry saved Wi-Fi
   wm.setCleanConnect(true);           // drop any pending STA attempt before trying new credentials
   wm.setConnectTimeout(25);
   wm.setConnectRetries(2);
   wm.setTitle("Claude Gauge");
-  wm.setHostname(HOSTNAME);
+  wm.setHostname(deviceName());
 
   bool ok = false;
   loadCreds();
@@ -245,7 +174,7 @@ void netSetup() {
     String ip = WiFi.localIP().toString();
     String ssid = "Wi-Fi: " + WiFi.SSID();
     Serial.printf("Wi-Fi connected to %s, IP %s, RSSI %d\n", WiFi.SSID().c_str(), ip.c_str(), WiFi.RSSI());
-    showStatus("Підключено", ssid.c_str(), ("IP " + ip).c_str(), "claude-gauge.local", 0x2EE6F0);
+    showStatus("Підключено", ssid.c_str(), ("IP " + ip).c_str(), (String(deviceName()) + ".local").c_str());
     delay(2500);
   } else {
     Serial.println("Wi-Fi not connected; starting setup portal " + String(AP_NAME));
@@ -262,7 +191,6 @@ void netLoop() {
 
   pollSerial();
   pollBootButton();
-  server.handleClient();
 
   if (portalActive) {
     if (wm.process()) {  // credentials entered and connected

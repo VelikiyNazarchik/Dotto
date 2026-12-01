@@ -14,6 +14,8 @@ tools/       генератор шрифтів з кирилицею (DejaVu San
 | Файл | Що всередині |
 |---|---|
 | `src/main.cpp` | `setup()` і `loop()` |
+| `src/config.cpp` | `/config.json` у LittleFS: читання, нормалізація, застосування, збереження |
+| `src/api.cpp` | REST API (ESPAsyncWebServer) і черга команд до `loop()` |
 | `src/scheduler.cpp` | плейлист віджетів, переходи з затемненням, системні екрани (очікування, портал) |
 | `src/widgets.cpp` | реєстр віджетів |
 | `src/widgets/*.h` | самі віджети (`limits.h` — ліміти Claude/Codex) |
@@ -52,7 +54,8 @@ cd firmware
 - Збірка лежить у `%USERPROFILE%\.platformio\builds\claude-gauge`, бо лінкер ESP32 не працює
   з кириличним шляхом (`Документи`).
 - Шрифти перегенеровуються так: `python tools/make_fonts.py` (потрібен Pillow; береться DejaVu Sans з matplotlib).
-- Перепрошивка не стирає збережений Wi-Fi.
+- Перепрошивка не стирає збережений Wi-Fi і конфіг.
+- Розмітка флешу (`firmware/partitions.csv`): прошивка 2.9 МБ і LittleFS 1 МБ, без OTA.
 
 ## Wi-Fi
 
@@ -83,7 +86,25 @@ cd firmware
 
 ## Протокол пристрою
 
-`POST http://claude-gauge.local/update` (або той самий JSON одним рядком у USB Serial):
+REST API (`Content-Type: application/json`):
+
+| Запит | Що робить |
+|---|---|
+| `GET /api/status` | стан: IP, поточний екран, які віджети мають дані, вільна RAM і місце у LittleFS |
+| `GET /api/widgets` | список віджетів і схеми їхніх налаштувань |
+| `GET /api/config` / `PUT /api/config` | конфіг (`/config.json` у LittleFS): плейлист, тривалість, налаштування віджетів |
+| `POST /api/data/{id}` | дані для віджета, напр. `/api/data/claude` з `{"session_pct":41,"session_reset_sec":6300,"week_pct":19,"week_reset_sec":540000}` |
+| `POST /api/show/{id}` | показати віджет зараз |
+
+```bash
+curl -X POST http://claude-gauge.local/api/show/claude
+curl -X PUT http://claude-gauge.local/api/config -H "Content-Type: application/json" \
+     -d '{"playlist":[{"id":"claude","enabled":true,"duration":10}]}'
+```
+
+Записи відповідають `{"ok":true}`, як тільки команду прийнято; застосовується вона в наступному проході `loop()`.
+
+Старий формат лишився для сумісності: `POST /update` (або той самий JSON одним рядком у USB Serial):
 
 ```json
 {"providers":[

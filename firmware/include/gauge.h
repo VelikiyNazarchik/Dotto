@@ -1,5 +1,7 @@
 // Shared declarations for the Claude Gauge firmware.
 //   main.cpp       setup() / loop()
+//   config.cpp     /config.json on LittleFS: load, normalize, apply, save
+//   api.cpp        async HTTP server (REST API), command queue drained by loop()
 //   scheduler.cpp  playlist, fade transitions, system screens (waiting / portal)
 //   widgets.cpp    widget registry; widgets live in src/widgets/*.h
 //   gfx.cpp        display, fonts, text helpers, frame push, fade dimming
@@ -10,8 +12,7 @@
 
 #include "display_config.h"
 
-#define FW_VERSION "1.1.0"
-constexpr const char* HOSTNAME = "claude-gauge";
+#define FW_VERSION "1.2.0"
 constexpr const char* AP_NAME = "Claude-Gauge-Setup";
 constexpr int BOOT_BTN = 9;                      // SuperMini BOOT button (active low)
 constexpr uint32_t STALE_MS = 10UL * 60 * 1000;  // no data for 10 min -> stale
@@ -79,8 +80,18 @@ void showStatus(const char* title, const char* l1, const char* l2 = nullptr, con
                 uint32_t accent = C_ACCENT);  // draw + push a status screen immediately
 extern bool allowPartial;
 
+// ---------------------------------------------------------------- config (config.cpp)
+bool configBegin();   // mount LittleFS, load + normalize /config.json (defaults if missing/broken)
+void configApply();   // configure widgets and set the scheduler playlist
+bool configSet(const char* json, size_t len, String& err);  // validate, apply, save (loop() only)
+const char* deviceName();  // mDNS / DHCP host name
+bool fsMounted();
+
+// ---------------------------------------------------------------- HTTP API (api.cpp)
+void apiBegin();  // start the async server (once Wi-Fi is up)
+void apiLoop();   // apply queued API commands, refresh the status snapshot (loop() only)
+
 // ---------------------------------------------------------------- scheduler (scheduler.cpp)
-void schedulerSetup();
 void schedulerLoop();
 bool schedulerShow(const char* id);  // jump to a widget now (false if unknown / no data)
 const char* schedulerCurrent();      // id of the widget on screen

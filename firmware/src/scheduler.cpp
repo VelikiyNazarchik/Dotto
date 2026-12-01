@@ -29,7 +29,9 @@ class WaitingScreen : public Widget {
     text("Claude Gauge", CX, 66, &fLabel, C_ACCENT);
     text("Очікую дані…", CX, 104, &fLabel, C_TITLE);
     text(ip, CX, 136, &fSmall, C_SUB);
-    text(up ? "claude-gauge.local" : "USB Serial активний", CX, 158, &fSmall, C_DIM);
+    char host[48];
+    snprintf(host, sizeof host, "%s.local", deviceName());
+    text(up ? host : "USB Serial активний", CX, 158, &fSmall, C_DIM);
   }
 
  private:
@@ -64,12 +66,7 @@ static WaitingScreen waitingScreen;
 static PortalScreen portalScreen;
 
 // ================================================================ playlist
-struct Slot {
-  Widget* w;
-  bool enabled;
-  uint32_t durMs;
-};
-static Slot playlist[16];
+static PlaylistEntry playlist[16];
 static int slotCount = 0;
 
 enum class St { Show, FadeOut, FadeIn };
@@ -138,12 +135,12 @@ static void beginTransition(Widget* to, int slot, uint32_t now) {
   }
 }
 
-void schedulerSetup() {
+void schedulerSetPlaylist(const PlaylistEntry* entries, int n) {
   slotCount = 0;
-  for (int i = 0; i < WIDGET_COUNT && i < 16; i++) {
-    WIDGETS[i]->configure(JsonObjectConst());  // defaults until config storage exists
-    playlist[slotCount++] = {WIDGETS[i], true, 8000};
-  }
+  for (int i = 0; i < n && i < 16; i++) playlist[slotCount++] = entries[i];
+  curSlot = slotOf(cur);  // -1 for system screens; a disabled widget is left on the next tick
+  nxtSlot = slotOf(nxt);
+  holdSlot = -1;
 }
 
 bool schedulerShow(const char* id) {

@@ -47,3 +47,13 @@ extern Widget* const WIDGETS[];
 extern const int WIDGET_COUNT;
 Widget* findWidget(const char* id);
 bool anyWidgetHasData();
+bool widgetData(const char* id, const char* json, size_t len, String& err);  // loop() only
+int legacyData(const char* json, size_t len, String& err);                    // loop() only
+
+// Scheduler playlist (config.cpp builds it from /config.json).
+struct PlaylistEntry {
+  Widget* w;
+  bool enabled;
+  uint32_t durMs;
+};
+void schedulerSetPlaylist(const PlaylistEntry* entries, int n);

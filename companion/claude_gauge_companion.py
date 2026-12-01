@@ -249,21 +249,45 @@ class Device:
         self.cached_ip: str | None = None
 
     def send(self, payload: dict) -> str:
-        body = json.dumps(payload, separators=(",", ":"))
+        """Each provider goes to its widget: POST /api/data/<name lowercased>.
+        Firmware before 1.2 has no /api: it answers 404 and gets the legacy /update instead."""
         for target in self._http_targets():
             try:
-                req = urllib.request.Request(f"http://{target}/update", data=body.encode(), method="POST",
-                                             headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=6) as r:
-                    if r.status == 200:
-                        return f"http {target}"
+                if self._send_widgets(target, payload["providers"]):
+                    return f"http {target}"
+                self._post(target, "/update", payload)
+                return f"http {target} (legacy)"
             except Exception as e:  # noqa: BLE001
                 log.debug("http %s failed: %s", target, e)
                 if target == self.cached_ip:
                     self.cached_ip = None
-        if self._send_serial(body):
+        if self._send_serial(json.dumps(payload, separators=(",", ":"))):
             return "serial"
         raise RuntimeError("device unreachable (mDNS, fallback IP and USB Serial all failed)")
+
+    @staticmethod
+    def _post(target: str, path: str, obj: dict):
+        req = urllib.request.Request(f"http://{target}{path}", method="POST",
+                                     data=json.dumps(obj, separators=(",", ":")).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status}")
+
+    def _send_widgets(self, target: str, providers: list) -> bool:
+        """False if the device has no /api (old firmware). Raises on network errors."""
+        for p in providers:
+            data = {k: v for k, v in p.items() if k != "name"}
+            try:
+                self._post(target, f"/api/data/{p['name'].lower()}", data)
+            except urllib.error.HTTPError as e:
+                if e.code == 404 and e.headers.get_content_type() != "application/json":
+                    return False  # old firmware: plain-text 404 for any unknown path
+                if e.code == 404:
+                    log.info("device has no widget %r; skipped", p["name"].lower())
+                    continue
+                raise
+        return True
 
     def _http_targets(self):
         targets = []
