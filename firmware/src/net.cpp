@@ -7,7 +7,7 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 
-#include "gauge.h"
+#include "widget.h"
 
 static WebServer server(80);
 static WiFiManager wm;
@@ -60,7 +60,7 @@ static bool connectSaved(uint32_t timeoutMs) {
 }
 
 static void resetWifiAndRestart() {
-  drawStatus("Скидання Wi-Fi", "Налаштування стерто", "Перезапуск…", nullptr, 0xFF7A1E);
+  showStatus("Скидання Wi-Fi", "Налаштування стерто", "Перезапуск…", nullptr, 0xFF7A1E);
   wm.resetSettings();
   prefs.begin("gauge", false);
   prefs.clear();
@@ -70,38 +70,37 @@ static void resetWifiAndRestart() {
 }
 
 // ================================================================ JSON input
-static bool applyJson(const char* json, size_t len, String& err) {
+// Data for one widget: {"session_pct":41,...} -> widget `id`.
+static bool applyWidgetData(const char* id, const char* json, size_t len, String& err) {
+  Widget* w = findWidget(id);
+  if (!w) { err = String("unknown widget '") + id + "'"; return false; }
   JsonDocument doc;
   DeserializationError e = deserializeJson(doc, json, len);
   if (e) { err = String("json: ") + e.c_str(); return false; }
-  JsonArray arr = doc["providers"].as<JsonArray>();
-  if (arr.isNull()) { err = "missing 'providers' array"; return false; }
+  if (!doc.is<JsonObject>()) { err = "expected a JSON object"; return false; }
+  return w->onData(doc.as<JsonObjectConst>(), err);
+}
 
-  Provider tmp[MAX_PROVIDERS];
+// Legacy format (POST /update, JSON line on Serial): {"providers":[{"name":"CLAUDE",...}]}
+// Each provider goes to the widget whose id is its lowercased name.
+static int applyLegacyJson(const char* json, size_t len, String& err) {
+  JsonDocument doc;
+  DeserializationError e = deserializeJson(doc, json, len);
+  if (e) { err = String("json: ") + e.c_str(); return -1; }
+  JsonArrayConst arr = doc["providers"].as<JsonArrayConst>();
+  if (arr.isNull()) { err = "missing 'providers' array"; return -1; }
   int n = 0;
-  for (JsonObject o : arr) {
-    if (n >= MAX_PROVIDERS) break;
-    Provider& p = tmp[n];
-    strlcpy(p.name, o["name"] | "?", sizeof p.name);
-    strlcpy(p.window, o["session_label"] | "5 год", sizeof p.window);
-    p.sessionPct = o["session_pct"].is<float>() ? o["session_pct"].as<float>() : -1;
-    p.sessionReset = o["session_reset_sec"].is<long>() ? o["session_reset_sec"].as<long>() : -1;
-    p.weekPct = o["week_pct"].is<float>() ? o["week_pct"].as<float>() : -1;
-    p.weekReset = o["week_reset_sec"].is<long>() ? o["week_reset_sec"].as<long>() : -1;
-    n++;
+  for (JsonObjectConst o : arr) {
+    char id[16];
+    strlcpy(id, o["name"] | "", sizeof id);
+    for (char* c = id; *c; c++) *c = tolower(*c);
+    Widget* w = findWidget(id);
+    String werr;
+    if (w && w->onData(o, werr)) n++;
+    else Serial.printf("legacy: provider '%s' skipped %s\n", id, werr.c_str());
   }
-  if (n == 0) { err = "no providers"; return false; }
-
-  String curName = haveData ? String(prov[curProv].name) : String();
-  memcpy(prov, tmp, sizeof(Provider) * n);
-  provCount = n;
-  lastUpdateMs = millis();
-  curProv = 0;
-  for (int i = 0; i < n; i++)
-    if (curName == prov[i].name) curProv = i;  // keep showing the same provider
-  if (!haveData) { shownPct = 0; lastRotateMs = millis(); }
-  haveData = true;
-  return true;
+  if (n == 0) { err = "no known providers"; return -1; }
+  return n;
 }
 
 // ================================================================ HTTP
@@ -109,9 +108,10 @@ static void handleUpdate() {
   if (!server.hasArg("plain")) { server.send(400, "application/json", "{\"ok\":false,\"error\":\"empty body\"}"); return; }
   const String& body = server.arg("plain");
   String err;
-  if (applyJson(body.c_str(), body.length(), err)) {
-    server.send(200, "application/json", String("{\"ok\":true,\"providers\":") + provCount + "}");
-    Serial.printf("HTTP update: %d providers\n", provCount);
+  int n = applyLegacyJson(body.c_str(), body.length(), err);
+  if (n > 0) {
+    server.send(200, "application/json", String("{\"ok\":true,\"providers\":") + n + "}");
+    Serial.printf("HTTP update: %d providers\n", n);
   } else {
     server.send(400, "application/json", String("{\"ok\":false,\"error\":\"") + err + "\"}");
   }
@@ -124,8 +124,8 @@ static void handleRoot() {
   d["uptime_sec"] = millis() / 1000;
   d["ip"] = WiFi.localIP().toString();
   d["rssi"] = WiFi.RSSI();
-  d["has_data"] = haveData;
-  if (haveData) d["data_age_sec"] = (millis() - lastUpdateMs) / 1000;
+  d["has_data"] = anyWidgetHasData();
+  d["screen"] = schedulerCurrent();
   d["free_heap"] = ESP.getFreeHeap();
   String out;
   serializeJson(d, out);
@@ -155,16 +155,29 @@ static void handleSerialLine(String& line) {
   if (line.isEmpty()) return;
   if (line.startsWith("{")) {
     String err;
-    if (applyJson(line.c_str(), line.length(), err)) Serial.printf("OK %d providers\n", provCount);
+    int n = applyLegacyJson(line.c_str(), line.length(), err);
+    if (n > 0) Serial.printf("OK %d providers\n", n);
     else Serial.printf("ERR %s\n", err.c_str());
+  } else if (line.startsWith("DATA ")) {  // DATA <id> <json>
+    int sp = line.indexOf(' ', 5);
+    String id = line.substring(5, sp < 0 ? line.length() : sp), err;
+    const char* json = sp < 0 ? "" : line.c_str() + sp + 1;
+    if (applyWidgetData(id.c_str(), json, strlen(json), err)) Serial.printf("OK %s\n", id.c_str());
+    else Serial.printf("ERR %s\n", err.c_str());
+  } else if (line.startsWith("SHOW ")) {
+    String id = line.substring(5);
+    if (schedulerShow(id.c_str())) Serial.printf("OK showing %s\n", id.c_str());
+    else Serial.printf("ERR cannot show '%s' (unknown or no data)\n", id.c_str());
   } else if (line.equalsIgnoreCase("RESET_WIFI")) {
     Serial.println("OK resetting Wi-Fi settings");
     resetWifiAndRestart();
   } else if (line.equalsIgnoreCase("STATUS")) {
-    Serial.printf("STATUS v%s wifi=%s(%d) ip=%s rssi=%d saved=%d ssid='%s' portal=%d data=%d age=%lus heap=%u\n",
+    Serial.printf("STATUS v%s wifi=%s(%d) ip=%s rssi=%d saved=%d ssid='%s' portal=%d data=%d screen=%s heap=%u "
+                  "maxblock=%u\n",
                   FW_VERSION, WiFi.status() == WL_CONNECTED ? "up" : "down", WiFi.status(),
                   WiFi.localIP().toString().c_str(), WiFi.RSSI(), haveCreds(), savedSsid.c_str(), portalActive,
-                  haveData, haveData ? (millis() - lastUpdateMs) / 1000 : 0, ESP.getFreeHeap());
+                  anyWidgetHasData(), schedulerCurrent(), (unsigned)ESP.getFreeHeap(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
   } else if (line.equalsIgnoreCase("PERF")) {
     Serial.printf("PERF render=%luus (gauge=%luus ring=%luus) push=%luus sprite=%s bootHeap=%lu bootLargest=%lu\n",
                   statRenderUs, statGaugeUs, statRingUs, statPushUs, spr16 ? "16bit" : "8bit", bootFreeHeap,
@@ -177,10 +190,10 @@ static void handleSerialLine(String& line) {
   } else if (line.equalsIgnoreCase("SCAN")) {
     int n = WiFi.scanNetworks();
     for (int i = 0; i < n; i++)
-      Serial.printf("SCAN '%s' rssi=%d ch=%d\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i));
+      Serial.printf("SCAN '%s' rssi=%d ch=%d\n", WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i), (int)WiFi.channel(i));
     WiFi.scanDelete();
   } else {
-    Serial.println("ERR unknown command (send JSON, STATUS or RESET_WIFI)");
+    Serial.println("ERR unknown command (JSON, DATA <id> <json>, SHOW <id>, STATUS, PERF, SCAN, RESET_WIFI)");
   }
 }
 
@@ -209,11 +222,10 @@ static void pollBootButton() {
 // ================================================================ setup / loop hooks
 void netSetup() {
   pinMode(BOOT_BTN, INPUT_PULLUP);
-  drawStatus("Wi-Fi…", "Підключення до мережі");
+  showStatus("Wi-Fi…", "Підключення до мережі");
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(HOSTNAME);
-  wm.setAPCallback([](WiFiManager*) { drawPortal(); });
   wm.setConfigPortalBlocking(false);  // keep loop() (USB Serial, display) running during setup
   wm.setConfigPortalTimeout(600);     // close the portal after 10 min, then retry saved Wi-Fi
   wm.setCleanConnect(true);           // drop any pending STA attempt before trying new credentials
@@ -233,7 +245,7 @@ void netSetup() {
     String ip = WiFi.localIP().toString();
     String ssid = "Wi-Fi: " + WiFi.SSID();
     Serial.printf("Wi-Fi connected to %s, IP %s, RSSI %d\n", WiFi.SSID().c_str(), ip.c_str(), WiFi.RSSI());
-    drawStatus("Підключено", ssid.c_str(), ("IP " + ip).c_str(), "claude-gauge.local", 0x2EE6F0);
+    showStatus("Підключено", ssid.c_str(), ("IP " + ip).c_str(), "claude-gauge.local", 0x2EE6F0);
     delay(2500);
   } else {
     Serial.println("Wi-Fi not connected; starting setup portal " + String(AP_NAME));
