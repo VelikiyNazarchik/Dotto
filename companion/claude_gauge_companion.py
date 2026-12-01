@@ -213,8 +213,7 @@ class CodexSource:
             primary, secondary = rl.get("primary") or {}, rl.get("secondary") or {}
             s_pct, s_reset = _codex_window(primary, ev_ts)
             w_pct, w_reset = _codex_window(secondary, ev_ts)
-            win = primary.get("window_minutes")
-            label = f"{round(win / 60)} год" if win else "5 год"
+            label = _window_label(primary.get("window_minutes"))
             return {"name": "CODEX", "session_label": label, "session_pct": s_pct,
                     "session_reset_sec": s_reset, "week_pct": w_pct, "week_reset_sec": w_reset}
         return None
@@ -225,6 +224,15 @@ def secs_since_epoch(iso):
         return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
     except (TypeError, ValueError):
         return None
+
+
+def _window_label(minutes) -> str:
+    """300 -> "5 год", 10080 -> "7 дн", 43200 -> "30 дн" (free plan has one 30-day window)."""
+    if not minutes:
+        return "5 год"
+    if minutes >= 1440:
+        return f"{round(minutes / 1440)} дн"
+    return f"{max(1, round(minutes / 60))} год"
 
 
 def _codex_window(w: dict, ev_ts: float):
@@ -403,7 +411,9 @@ def main():
             payload = collect(cfg)
             if payload["providers"]:
                 via = dev.send(payload)
-                summary = ", ".join(f"{p['name']} {p['session_pct']}%/{p['week_pct']}%" for p in payload["providers"])
+                pct = lambda v: "—" if v is None else f"{v}%"  # noqa: E731
+                summary = ", ".join(f"{p['name']} {pct(p['session_pct'])}/{pct(p['week_pct'])}"
+                                    for p in payload["providers"])
                 log.info("sent via %s: %s", via, summary)
             else:
                 log.info("no provider data available")
