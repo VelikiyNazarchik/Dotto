@@ -1,6 +1,6 @@
 // Device configuration: /config.json on LittleFS.
 //   {"version":1,
-//    "system":{"name":"claude-gauge"},
+//    "system":{"name":"dotto"},
 //    "playlist":[{"id":"claude","enabled":true,"duration":8,"cfg":{...}}, ...]}
 // Playlist order = show order. Missing or broken file -> defaults. Every config that comes in
 // (file or PUT /api/config) is normalized first: unknown widgets dropped, values clamped,
@@ -14,9 +14,9 @@
 
 static const char* CFG_PATH = "/config.json";
 static const char* CFG_TMP = "/config.tmp";
-static const char* DEFAULT_NAME = "claude-gauge";
+static const char* DEFAULT_NAME = "dotto";
 static JsonDocument cfg;  // normalized current config
-static char devName[32] = "claude-gauge";
+static char devName[32] = "dotto";
 static bool fsOk = false;
 
 const char* deviceName() { return devName; }

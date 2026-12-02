@@ -23,7 +23,7 @@ void drawFrame(uint16_t bg, const char* label) {
   spr.setFont(&fonts::FreeSansBold18pt7b);
   spr.drawString(label, 120, 105);
   spr.setFont(&fonts::FreeSans9pt7b);
-  spr.drawString("Claude Gauge test", 120, 145);
+  spr.drawString("Dotto test", 120, 145);
   spr.pushSprite(0, 0);
 }
 

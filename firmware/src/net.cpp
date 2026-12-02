@@ -16,6 +16,7 @@ static String serialBuf;
 // ================================================================ Wi-Fi credentials
 // Wi-Fi credentials entered in the portal are kept in our own NVS namespace:
 // WiFiManager on Arduino-ESP32 3.x does not reliably persist them across reboots.
+// The namespace is still "gauge" (the old project name): renaming it would forget the saved Wi-Fi.
 static Preferences prefs;
 static String savedSsid, savedPass;
 
@@ -160,7 +161,7 @@ void netSetup() {
   wm.setCleanConnect(true);           // drop any pending STA attempt before trying new credentials
   wm.setConnectTimeout(25);
   wm.setConnectRetries(2);
-  wm.setTitle("Claude Gauge");
+  wm.setTitle("Dotto");
   wm.setHostname(deviceName());
 
   bool ok = false;
@@ -208,6 +209,9 @@ void netLoop() {
   bool up = WiFi.status() == WL_CONNECTED;
   if (up && !wasUp) {
     WiFi.setTxPower(WIFI_POWER_8_5dBm);
+    // Modem sleep (on by default) sleeps between beacons: ~100 ms ping, lost packets and
+    // multi-second TCP stalls on the 12 KB page. Always on USB power, so keep the radio awake.
+    WiFi.setSleep(false);
     startNetServices();
     storeCreds();
     Serial.printf("Wi-Fi up, IP %s\n", WiFi.localIP().toString().c_str());

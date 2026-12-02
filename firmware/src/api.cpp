@@ -54,6 +54,11 @@ static void refreshStatus() {
   d["free_heap"] = ESP.getFreeHeap();
   d["max_block"] = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
   d["min_free_heap"] = ESP.getMinFreeHeap();
+  // stack headroom (bytes never used) of loop() and of the AsyncTCP task, for sizing them
+  d["loop_stack_free"] = uxTaskGetStackHighWaterMark(nullptr);
+  static TaskHandle_t tcpTask = xTaskGetHandle("async_tcp");
+  if (!tcpTask) tcpTask = xTaskGetHandle("async_tcp");
+  if (tcpTask) d["tcp_stack_free"] = uxTaskGetStackHighWaterMark(tcpTask);
   if (fsMounted()) {
     d["fs_used"] = LittleFS.usedBytes();
     d["fs_total"] = LittleFS.totalBytes();
@@ -75,7 +80,11 @@ static void buildWidgetsJson() {
     WIDGETS[i]->describe(o["params"].to<JsonArray>());
   }
   JsonArray sys = d["system"].to<JsonArray>();
-  param(sys, "name", "text", "Ім'я пристрою (адреса <ім'я>.local)")["default"] = "claude-gauge";
+  JsonObject n = param(sys, "name", "text", "Ім'я пристрою");
+  n["default"] = "dotto";
+  n["max_len"] = 31;
+  n["pattern"] = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$";  // same rule as validName() in config.cpp
+  n["hint"] = "Адреса сторінки: <ім'я>.local. Латинські малі літери, цифри й дефіс.";
   serializeJson(d, widgetsJson);
 }
 
@@ -133,6 +142,54 @@ static String tail(AsyncWebServerRequest* r, const char* prefix) {
   return u.length() > strlen(prefix) ? u.substring(strlen(prefix)) : String();
 }
 
+// ================================================================ load guard
+// Only ~37 KB of heap is left next to the frame buffer, and every response being sent holds
+// its own buffers (a file response several KB). A burst of parallel requests used to run the
+// heap dry and abort() inside AsyncTCP (measured: 12 parallel requests -> reboot). So:
+//  - files (the page, anything outside /api/) hold a TCP send window of data each: at most
+//    FILE_SLOTS of them at once. A slot is released on disconnect, and also expires after
+//    SLOT_TTL_MS in case a request ends without that callback, so it can never stay taken;
+//  - every request is refused while the heap is already low.
+// Refused requests get a small 503 (the page variant reloads itself after a second).
+// Thresholds are deliberately high: TCP and Wi-Fi buffers of the requests already admitted are
+// allocated later (asynchronously), and lower values (14 KB / 3 KB) crashed under a burst.
+static const int FILE_SLOTS = 1;
+static const uint32_t SLOT_TTL_MS = 15000;
+static const uint32_t MIN_FREE_HEAP = 20 * 1024;
+static const uint32_t MIN_BLOCK = 6 * 1024;
+static bool slotBusy[FILE_SLOTS];
+static uint32_t slotAt[FILE_SLOTS], slotGen[FILE_SLOTS];  // AsyncTCP task only
+
+static void busy(AsyncWebServerRequest* r, bool page) {
+  AsyncWebServerResponse* res =
+      page ? r->beginResponse(503, "text/html; charset=utf-8",
+                              "<meta http-equiv=refresh content=1><body style='background:#070a0e;color:#93a1ae;"
+                              "font-family:sans-serif'>Пристрій зайнятий, оновлюю…")
+           : r->beginResponse(503, "application/json", "{\"ok\":false,\"error\":\"busy, retry\"}");
+  res->addHeader("Retry-After", "1");
+  r->send(res);
+}
+
+static void loadGuard(AsyncWebServerRequest* r, ArMiddlewareNext next) {
+  bool file = !r->url().startsWith("/api/") && r->url() != "/update";
+  if (ESP.getFreeHeap() < MIN_FREE_HEAP || heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < MIN_BLOCK)
+    return busy(r, file);
+  if (file) {
+    uint32_t now = millis();
+    int s = -1;
+    for (int i = 0; i < FILE_SLOTS && s < 0; i++)
+      if (!slotBusy[i] || now - slotAt[i] > SLOT_TTL_MS) s = i;
+    if (s < 0) return busy(r, true);
+    slotBusy[s] = true;
+    slotAt[s] = now;
+    uint32_t gen = ++slotGen[s];
+    r->onDisconnect([s, gen] {
+      if (slotGen[s] == gen) slotBusy[s] = false;  // not if the slot expired and was reused
+    });
+  }
+  next();
+}
+
 // ================================================================ routes
 void apiBegin() {
   if (started) return;
@@ -141,6 +198,8 @@ void apiBegin() {
   statusLock = xSemaphoreCreateMutex();
   buildWidgetsJson();
   refreshStatus();
+
+  server.addMiddleware(loadGuard);
 
   server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest* r) {
     char buf[sizeof statusJson];
@@ -182,14 +241,15 @@ void apiBegin() {
   server.on(
       "/update", HTTP_POST, [](AsyncWebServerRequest* r) { enqueueBody(r, CMD_LEGACY, ""); }, nullptr, onBody);
 
-  // Configurator page (stage 3 uploads it with `pio run -t uploadfs`); .gz is served automatically.
+  // Configurator page: firmware/web/ -> /www/index.html.gz via `pio run -t uploadfs` (see web/prepare_fs.py).
+  // The handler finds the .gz itself and sends it with Content-Encoding: gzip.
   server.serveStatic("/", LittleFS, "/www/").setDefaultFile("index.html").setCacheControl("no-cache");
 
   server.onNotFound([](AsyncWebServerRequest* r) {
     if (r->url() == "/" || r->url() == "/index.html") {
       r->send(200, "text/html; charset=utf-8",
               "<meta charset=utf-8><body style='background:#070a0e;color:#c5cfd9;font-family:sans-serif'>"
-              "<h2>Claude Gauge</h2><p>Сторінку конфігуратора ще не завантажено (pio run -t uploadfs).</p>"
+              "<h2>Dotto</h2><p>Сторінку конфігуратора ще не завантажено (pio run -t uploadfs).</p>"
               "<p><a style='color:#2ee6f0' href='/api/status'>/api/status</a> · "
               "<a style='color:#2ee6f0' href='/api/widgets'>/api/widgets</a> · "
               "<a style='color:#2ee6f0' href='/api/config'>/api/config</a></p>");
@@ -203,6 +263,24 @@ void apiBegin() {
 }
 
 // ================================================================ loop side
+// Last line of defence: a flood of connections can leave the heap so fragmented that the web
+// server can no longer allocate anything (largest block ~2 KB) while the rest keeps running.
+// Normal idle state is ~36 KB free / ~15 KB largest block. If the heap stays below the low marks
+// for HEAP_BAD_SEC in a row, restart: config is on flash, the companion resends data in a minute.
+static void heapWatchdog() {
+  static const uint32_t HEAP_BAD_SEC = 30;
+  static uint32_t badSec = 0;
+  bool bad = ESP.getFreeHeap() < 12 * 1024 || heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 4 * 1024;
+  badSec = bad ? badSec + 1 : 0;
+  if (badSec == 5) Serial.printf("api: heap low (%u free, %u block)\n", (unsigned)ESP.getFreeHeap(),
+                                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+  if (badSec >= HEAP_BAD_SEC) {
+    Serial.println("api: heap has not recovered for 30 s, restarting");
+    Serial.flush();
+    ESP.restart();
+  }
+}
+
 void apiLoop() {
   static uint32_t lastStatus = 0;
   if (!started) return;
@@ -233,5 +311,6 @@ void apiLoop() {
   if (now - lastStatus >= 1000) {
     lastStatus = now;
     refreshStatus();
+    heapWatchdog();
   }
 }

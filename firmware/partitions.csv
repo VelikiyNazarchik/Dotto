@@ -1,4 +1,4 @@
-# Claude Gauge flash layout (4 MB). No OTA: the device always sits on USB.
+# Dotto flash layout (4 MB). No OTA: the device always sits on USB.
 # NVS stays at 0x9000 like in huge_app.csv, so saved Wi-Fi survives the layout change.
 # Name,   Type, SubType, Offset,   Size
 nvs,      data, nvs,     0x9000,   0x5000

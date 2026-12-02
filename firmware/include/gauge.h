@@ -1,4 +1,4 @@
-// Shared declarations for the Claude Gauge firmware.
+// Shared declarations for the Dotto firmware.
 //   main.cpp       setup() / loop()
 //   config.cpp     /config.json on LittleFS: load, normalize, apply, save
 //   api.cpp        async HTTP server (REST API), command queue drained by loop()
@@ -13,7 +13,7 @@
 #include "display_config.h"
 
 #define FW_VERSION "1.2.0"
-constexpr const char* AP_NAME = "Claude-Gauge-Setup";
+constexpr const char* AP_NAME = "Dotto-Setup";
 constexpr int BOOT_BTN = 9;                      // SuperMini BOOT button (active low)
 constexpr uint32_t STALE_MS = 10UL * 60 * 1000;  // no data for 10 min -> stale
 

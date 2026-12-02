@@ -1,4 +1,4 @@
-# Claude Gauge (tokentach)
+# Dotto
 
 Настільний круглий дисплей, що показує ліміти Claude Code і Codex: 5-годинне вікно (велика дуга)
 і тижневий ліміт. Залізо: ESP32-C3 SuperMini + круглий GC9A01 1.28" 240x240.
@@ -26,6 +26,8 @@ tools/       генератор шрифтів з кирилицею (DejaVu San
 | `include/gauge.h` | спільні константи й оголошення |
 | `include/display_config.h` | піни й налаштування дисплея |
 | `include/fonts_gen.h` | згенеровані шрифти (дані, не редагувати вручну) |
+| `web/index.html` | сторінка конфігуратора (одна сторінка, без зовнішніх бібліотек) |
+| `web/prepare_fs.py` | готує образ LittleFS для `uploadfs`: стискає сторінку, зберігає конфіг пристрою |
 
 ## Розпіновка
 
@@ -41,26 +43,56 @@ tools/       генератор шрифтів з кирилицею (DejaVu San
 
 ## Перепрошивка
 
-PlatformIO вже встановлений у `%USERPROFILE%\.platformio`. Плата з'являється як `USB Serial Device (COM5)`.
+PlatformIO вже встановлений у `%USERPROFILE%\.platformio`. Плата з'являється як `USB Serial Device (COM6)`.
 Якщо номер порту інший, змініть `upload_port`/`monitor_port` у `firmware/platformio.ini`.
 
 ```powershell
 cd firmware
-& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e gauge -t upload
+& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e dotto -t upload
 ```
 
 - Тест дисплея (кольорові заливки + текст): `... run -e display_test -t upload`.
 - Якщо заливка не стартує: затисніть **BOOT**, перепідключіть USB, відпустіть BOOT і повторіть команду.
-- Збірка лежить у `%USERPROFILE%\.platformio\builds\claude-gauge`, бо лінкер ESP32 не працює
+- Збірка лежить у `%USERPROFILE%\.platformio\builds\dotto`, бо лінкер ESP32 не працює
   з кириличним шляхом (`Документи`).
 - Шрифти перегенеровуються так: `python tools/make_fonts.py` (потрібен Pillow; береться DejaVu Sans з matplotlib).
 - Перепрошивка не стирає збережений Wi-Fi і конфіг.
 - Розмітка флешу (`firmware/partitions.csv`): прошивка 2.9 МБ і LittleFS 1 МБ, без OTA.
 
+### Сторінка конфігуратора (LittleFS)
+
+Сторінка заливається окремо від прошивки, після зміни `firmware/web/`:
+
+```powershell
+cd firmware
+& "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe" run -e dotto -t uploadfs
+```
+
+`uploadfs` перезаписує весь розділ LittleFS, тому `web/prepare_fs.py` перед заливкою забирає поточний
+конфіг з пристрою (`http://dotto.local/api/config`) і кладе його в образ разом зі стиснутою сторінкою
+(`data/www/index.html.gz`, ~12 КБ). Якщо пристрій недоступний, заливка зупиняється, щоб не стерти конфіг:
+- `$env:DOTTO_HOST="192.168.0.188"` — якщо не працює mDNS;
+- `$env:DOTTO_FS_FRESH="1"` — залити все одно (пристрій стартує зі стандартним конфігом).
+
+## Конфігуратор
+
+Відкрийте **http://dotto.local** (або IP пристрою) з будь-якого пристрою в тій самій мережі:
+- список віджетів: увімкнути/вимкнути, порядок (перетягнути за ⠿ або стрілки ↑↓ на ручці), скільки секунд показувати;
+- налаштування кожного віджета (стрілка праворуч) — форма будується зі схеми віджета;
+- «Показати» — вивести віджет на екран зараз (працює і для вимкненого, якщо в нього є дані);
+- ім'я пристрою (адреса `<ім'я>.local`);
+- **Зберегти** (або Ctrl+S) — конфіг застосовується одразу і пишеться у флеш; «Скасувати» повертає збережене;
+- експорт/імпорт конфігу в JSON (імпорт лише заповнює форму, зберігає кнопка «Зберегти»);
+- стан пристрою: що зараз на екрані, IP, Wi-Fi, пам'ять, LittleFS.
+
+Пам'яті на ESP32-C3 мало (буфер кадру займає 113 КБ, вільно ~36 КБ), тому сервер приймає одночасно лише один
+файл і відповідає `503 busy` (з `Retry-After: 1`), коли купи замало; сторінка сама повторює такі запити.
+Якщо після шквалу з'єднань пам'ять не відновлюється 30 с, пристрій перезапускається сам.
+
 ## Wi-Fi
 
 При першому запуску (або якщо збережена мережа недоступна) пристрій відкриває точку доступу
-**Claude-Gauge-Setup**. Підключіться до неї, відкрийте http://192.168.4.1 → *Configure WiFi* →
+**Dotto-Setup**. Підключіться до неї, відкрийте http://192.168.4.1 → *Configure WiFi* →
 виберіть домашню мережу 2.4 ГГц → пароль Wi-Fi → *Save*. Портал неблокуючий: дисплей і USB Serial
 працюють і під час налаштування. Через 10 хв портал закривається, і пристрій далі пробує збережену мережу.
 
@@ -97,12 +129,13 @@ REST API (`Content-Type: application/json`):
 | `POST /api/show/{id}` | показати віджет зараз |
 
 ```bash
-curl -X POST http://claude-gauge.local/api/show/claude
-curl -X PUT http://claude-gauge.local/api/config -H "Content-Type: application/json" \
+curl -X POST http://dotto.local/api/show/claude
+curl -X PUT http://dotto.local/api/config -H "Content-Type: application/json" \
      -d '{"playlist":[{"id":"claude","enabled":true,"duration":10}]}'
 ```
 
 Записи відповідають `{"ok":true}`, як тільки команду прийнято; застосовується вона в наступному проході `loop()`.
+На `503` (пристрію не вистачає пам'яті) варто повторити запит через секунду.
 
 Старий формат лишився для сумісності: `POST /update` (або той самий JSON одним рядком у USB Serial):
 
@@ -113,7 +146,7 @@ curl -X PUT http://claude-gauge.local/api/config -H "Content-Type: application/j
 ]}
 ```
 
-Необов'язкове поле `session_label` (за замовчуванням `"5 год"`). `GET /` повертає стан пристрою.
+Необов'язкове поле `session_label` (за замовчуванням `"5 год"`). `GET /` віддає сторінку конфігуратора.
 Якщо даних немає понад 10 хвилин, екран приглушується і показує «немає даних · N хв».
 Провайдери змінюються кожні 8 с, а відлік до скидання оновлюється щосекунди локально.
 
@@ -137,9 +170,9 @@ curl -X PUT http://claude-gauge.local/api/config -H "Content-Type: application/j
 **Безпека:** на пристрій ідуть тільки назва, відсотки й секунди до скидання. Токени не логуються і не залишають ПК
 (окрім запитів до самого Anthropic).
 
-**Як відправляються дані:** `claude-gauge.local` → `fallback_ip` з `companion/config.json` → USB Serial (якщо підключено, потрібен pyserial).
+**Як відправляються дані:** `dotto.local` → `fallback_ip` з `companion/config.json` → USB Serial (якщо підключено, потрібен pyserial).
 
-**Встановлення й автозапуск** (venv у `%USERPROFILE%\.claude-gauge`, ярлик у папці Автозавантаження, запуск через `pythonw` без вікна):
+**Встановлення й автозапуск** (venv у `%USERPROFILE%\.dotto`, ярлик у папці Автозавантаження, запуск через `pythonw` без вікна):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File companion\install.ps1
@@ -151,7 +184,7 @@ powershell -ExecutionPolicy Bypass -File companion\install.ps1
 powershell -ExecutionPolicy Bypass -File companion\stop.ps1
 ```
 
-Запустити знову (без перевстановлення): двічі клацніть ярлик «Claude Gauge Companion» у `shell:startup` або виконайте `install.ps1` ще раз.
+Запустити знову (без перевстановлення): двічі клацніть ярлик «Dotto Companion» у `shell:startup` або виконайте `install.ps1` ще раз.
 
 Прибрати автозапуск:
 
@@ -162,7 +195,7 @@ powershell -ExecutionPolicy Bypass -File companion\uninstall.ps1
 Разова перевірка (друкує JSON, нічого не надсилає):
 
 ```powershell
-python companion\claude_gauge_companion.py --dry-run
+python companion\dotto_companion.py --dry-run
 ```
 
-Лог: `%USERPROFILE%\.claude-gauge\companion.log`.
+Лог: `%USERPROFILE%\.dotto\companion.log`.

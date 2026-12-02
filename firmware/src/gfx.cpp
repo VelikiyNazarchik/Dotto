@@ -131,7 +131,7 @@ void showStatus(const char* title, const char* l1, const char* l2, const char* l
   frameStartUs = micros();
   clearFrame();
   drawGauge(0, false);
-  text("Claude Gauge", CX, 62, &fLabel, accent);
+  text("Dotto", CX, 62, &fLabel, accent);
   text(title, CX, 100, &fLabel, C_TITLE);
   if (l1) text(l1, CX, 130, &fSmall, C_SUB);
   if (l2) text(l2, CX, 152, &fSmall, C_SUB);

@@ -1,5 +1,5 @@
 {
-  "host": "claude-gauge.local",
+  "host": "dotto.local",
   "fallback_ip": "",
   "serial_port": "auto",
   "interval_sec": 60,

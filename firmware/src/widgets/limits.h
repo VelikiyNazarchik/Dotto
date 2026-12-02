@@ -13,7 +13,9 @@ class LimitsWidget : public Widget {
   const char* name() const override { return name_; }
 
   void describe(JsonArray params) override {
-    param(params, "title", "text", "Заголовок")["default"] = defTitle_;
+    JsonObject t = param(params, "title", "text", "Заголовок");
+    t["default"] = defTitle_;
+    t["max_len"] = 12;  // wider than that does not fit the arc opening at y=64
     param(params, "show_week", "bool", "Показувати тижневий ліміт")["default"] = true;
   }
 
@@ -146,7 +148,7 @@ class LimitsWidget : public Widget {
   const char* id_;
   const char* name_;
   const char* defTitle_;
-  char title_[16] = "";
+  char title_[40] = "";  // UTF-8: 12 Cyrillic letters = 24 bytes
   char window_[16] = "5 год";
   bool showWeek_ = true;
 

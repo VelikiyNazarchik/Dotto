@@ -14,7 +14,9 @@ class Widget {
   virtual const char* name() const = 0;  // human-readable name for the configurator
 
   // Settings schema: append one object per parameter, e.g. via param() below:
-  //   {key, label, type: number|text|select|multiselect|bool|color, min, max, options, default}
+  //   {key, label, type: number|text|select|multiselect|bool|color, default,
+  //    min, max, step (number), max_len, pattern (text), options (select/multiselect), hint}
+  // The configurator builds its form from this; nothing on the page is widget-specific.
   virtual void describe(JsonArray params) {}
   // Apply settings. Missing keys must fall back to the defaults from describe().
   virtual void configure(JsonObjectConst cfg) {}

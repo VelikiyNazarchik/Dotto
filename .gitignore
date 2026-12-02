@@ -3,3 +3,4 @@ firmware/.pio/
 __pycache__/
 *.pyc
 companion/config.json
+firmware/data/

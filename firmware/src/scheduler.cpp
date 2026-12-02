@@ -26,7 +26,7 @@ class WaitingScreen : public Widget {
     snprintf(ip, sizeof ip, "%s", up ? WiFi.localIP().toString().c_str() : "Wi-Fi офлайн");
     clearFrame();
     drawGauge(0, false);
-    text("Claude Gauge", CX, 66, &fLabel, C_ACCENT);
+    text("Dotto", CX, 66, &fLabel, C_ACCENT);
     text("Очікую дані…", CX, 104, &fLabel, C_TITLE);
     text(ip, CX, 136, &fSmall, C_SUB);
     char host[48];
@@ -51,9 +51,9 @@ class PortalScreen : public Widget {
   void draw(LGFX_Sprite&) override {
     clearFrame();
     drawGauge(0, false);
-    text("Claude Gauge", CX, 62, &fLabel, 0xFFA63A);
+    text("Dotto", CX, 62, &fLabel, 0xFFA63A);
     text("Налаштуйте Wi-Fi", CX, 100, &fLabel, C_TITLE);
-    text("Мережа: Claude-Gauge-Setup", CX, 130, &fSmall, C_SUB);
+    text("Мережа: Dotto-Setup", CX, 130, &fSmall, C_SUB);
     text("Відкрийте 192.168.4.1", CX, 152, &fSmall, C_SUB);
     text("з телефона або ПК", CX, 174, &fSmall, C_DIM);
   }

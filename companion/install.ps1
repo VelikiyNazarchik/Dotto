@@ -1,12 +1,12 @@
-# Installs the Claude Gauge companion: venv + pyserial, Startup-folder shortcut (pythonw, no console), starts it.
+# Installs the Dotto companion: venv + pyserial, Startup-folder shortcut (pythonw, no console), starts it.
 $ErrorActionPreference = 'Stop'
 $here    = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script  = Join-Path $here 'claude_gauge_companion.py'
+$script  = Join-Path $here 'dotto_companion.py'
 # Not %LOCALAPPDATA%: when run from a packaged (MSIX) app, writes there are redirected into the package sandbox.
-$appDir  = Join-Path $env:USERPROFILE '.claude-gauge'
+$appDir  = Join-Path $env:USERPROFILE '.dotto'
 $venv    = Join-Path $appDir 'venv'
 $startup = [Environment]::GetFolderPath('Startup')
-$lnk     = Join-Path $startup 'Claude Gauge Companion.lnk'
+$lnk     = Join-Path $startup 'Dotto Companion.lnk'
 
 $py = (& py -3 -c "import sys; print(sys.executable)").Trim()
 Write-Host "Python: $py"
@@ -24,7 +24,7 @@ $s = $ws.CreateShortcut($lnk)
 $s.TargetPath = Join-Path $venv 'Scripts\pythonw.exe'
 $s.Arguments = "`"$script`""
 $s.WorkingDirectory = $here
-$s.Description = 'Claude Gauge companion (pushes usage limits to the desk display)'
+$s.Description = 'Dotto companion (pushes usage limits to the desk display)'
 $s.Save()
 Write-Host "Autostart shortcut: $lnk"
 

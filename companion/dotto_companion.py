@@ -1,12 +1,12 @@
-"""Claude Gauge companion: collects Claude Code / Codex usage limits and pushes them
-to the ESP32 display every 60 s (HTTP to claude-gauge.local, fallback IP, or USB Serial).
+"""Dotto companion: collects Claude Code / Codex usage limits and pushes them
+to the ESP32 display every 60 s (HTTP to dotto.local, fallback IP, or USB Serial).
 
 Only percentages and seconds-until-reset ever leave this PC for the device.
 OAuth tokens are read locally, used only against Anthropic's own API, and never logged.
 
-    pythonw claude_gauge_companion.py            # run forever (background)
-    python  claude_gauge_companion.py --once     # one cycle, print the payload
-    python  claude_gauge_companion.py --dry-run  # collect + print, do not send
+    pythonw dotto_companion.py            # run forever (background)
+    python  dotto_companion.py --once     # one cycle, print the payload
+    python  dotto_companion.py --dry-run  # collect + print, do not send
 """
 from __future__ import annotations
 
@@ -26,11 +26,11 @@ from pathlib import Path
 
 HOME = Path.home()
 # Not %LOCALAPPDATA%: writes there from packaged (MSIX) apps get silently redirected.
-APP_DIR = HOME / ".claude-gauge"
+APP_DIR = HOME / ".dotto"
 CONFIG_PATH = Path(__file__).with_name("config.json")
 
 DEFAULT_CONFIG = {
-    "host": "claude-gauge.local",
+    "host": "dotto.local",
     "fallback_ip": "",
     "serial_port": "auto",        # "auto" (find ESP32-C3 by USB id), "COM5", or "" to disable
     "interval_sec": 60,
@@ -45,11 +45,11 @@ USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 OAUTH_BETA = "oauth-2025-04-20"
-USER_AGENT = "claude-gauge-companion/1.0"
+USER_AGENT = "dotto-companion/1.0"
 ESP_USB_VID = 0x303A
 SINGLE_INSTANCE_PORT = 47863
 
-log = logging.getLogger("claude-gauge")
+log = logging.getLogger("dotto")
 
 
 # ----------------------------------------------------------------------------- helpers
