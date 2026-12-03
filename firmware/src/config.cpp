@@ -98,6 +98,12 @@ bool configBegin() {
   }
   normalize(in.as<JsonVariantConst>(), cfg);
   strlcpy(devName, cfg["system"]["name"] | DEFAULT_NAME, sizeof devName);
+  if (!needSave) {  // normalizing changed it (e.g. a widget added in this firmware): store that too,
+    String a, b;    // GET /api/config serves the file
+    serializeJson(in, a);
+    serializeJson(cfg, b);
+    needSave = a != b;
+  }
   if (needSave) save();
   Serial.printf("config: %d playlist entries, name %s\n", (int)cfg["playlist"].size(), devName);
   return fsOk;

@@ -6,6 +6,7 @@ so Claude Code never waits for it and it costs no tokens (no model calls, no out
 What reaches the device: the event type, how long the task ran (seconds) and the kind of wait
 ("permission"). The hook input also carries the prompt, paths and the session id: the prompt and
 paths are never used; only "session id -> start time" is kept, in ~/.dotto/hook_state.json.
+~/.dotto/hook.log gets one line per call (event, outcome; never the prompt), last 200 lines kept.
 
   python dotto_hook.py                 (Claude Code runs it: hook JSON on stdin)
   python dotto_hook.py --test [done|alert]   send a test event and print the result
@@ -24,7 +25,9 @@ APP_DIR = Path.home() / ".dotto"
 STATE = APP_DIR / "hook_state.json"   # {session_id: time the prompt was sent}
 DEVICE = APP_DIR / "device.json"      # {"ip": ...}: last working IP, written by the companion
 CONFIG = APP_DIR / "hook_config.json"  # {"host": "dotto.local", "fallback_ip": ""}, by install_hook.py
+LOG = APP_DIR / "hook.log"
 STATE_TTL = 2 * 86400                  # forget prompts that never got a Stop
+LOG_LINES = 200
 
 
 def _load(path: Path, default):
@@ -40,6 +43,15 @@ def _save_state(state: dict):
         tmp = STATE.with_suffix(".tmp")
         tmp.write_text(json.dumps(state), encoding="utf-8")
         os.replace(tmp, STATE)
+    except OSError:
+        pass
+
+
+def _log(msg: str):
+    try:
+        lines = LOG.read_text(encoding="utf-8").splitlines()[-(LOG_LINES - 1):] if LOG.exists() else []
+        lines.append(time.strftime("%Y-%m-%d %H:%M:%S ") + msg)
+        LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
     except OSError:
         pass
 
@@ -114,23 +126,35 @@ def main() -> int:
         state = {k: v for k, v in _load(STATE, {}).items() if now - v < STATE_TTL}
         state[sid] = now
         _save_state(state)
+        _log("UserPromptSubmit: start noted")
     elif event == "Stop":
         if data.get("stop_hook_active"):
+            _log("Stop: stop_hook_active, skipped")
             return 0
         state = _load(STATE, {})
         start = state.pop(sid, None)
         _save_state(state)
-        if start is not None:  # unknown start (hook installed mid-task): stay quiet
-            post({"type": "claude_done", "elapsed_sec": int(now - start)})
+        if start is None:  # unknown start (hook installed mid-task): stay quiet
+            _log("Stop: no start for this session, skipped")
+        else:
+            el = int(now - start)
+            target = post({"type": "claude_done", "elapsed_sec": el})
+            _log(f"Stop: {el} s -> {target or 'device unreachable'}")
     elif event == "Notification":
         kind = _wait_kind(data)
         if kind:
-            post({"type": "alert", "kind": kind})
+            target = post({"type": "alert", "kind": kind})
+            _log(f"Notification {data.get('notification_type') or '?'}: {target or 'device unreachable'}")
+        else:
+            _log(f"Notification {data.get('notification_type') or '?'}: skipped")
+    else:
+        _log(f"{event}: ignored")
     return 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception:  # noqa: BLE001  (a hook must never break Claude Code)
+    except Exception as e:  # noqa: BLE001  (a hook must never break Claude Code)
+        _log(f"error: {type(e).__name__}")
         sys.exit(0)

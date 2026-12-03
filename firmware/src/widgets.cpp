@@ -2,11 +2,13 @@
 // one line to WIDGETS. It then appears in the playlist, the API and the configurator.
 #pragma GCC optimize("O2")
 #include "widget.h"
+#include "widgets/clock.h"
 #include "widgets/limits.h"
 
 Widget* const WIDGETS[] = {
     new LimitsWidget("claude", "Ліміти Claude", "CLAUDE", /*claudeCode=*/true),
     new LimitsWidget("codex", "Ліміти Codex", "CODEX"),
+    new ClockWidget(),
 };
 const int WIDGET_COUNT = sizeof(WIDGETS) / sizeof(WIDGETS[0]);
 
