@@ -140,6 +140,24 @@ static void glow(int gx, int gy, uint32_t c, int radius, int strength /*0..255*/
   }
 }
 
+// Full 360° ring in one color (event screens): the same anti-aliased table, no gap at the bottom.
+void drawRingSolid(uint32_t c) {
+  uint16_t c565 = __builtin_bswap16(to565(c));
+  auto px = [&](int x, int y, uint8_t cov) {
+    if (cov == 255 && spr16) fb[(y - YO) * 240 + x] = c565;
+    else putPx(x, y, cov == 255 ? c : lerpc(C_BG, c, cov));
+  };
+  for (int i = 0; i < ringCount; i++) {
+    const RingPx& p = ring[i];
+    int L = 119 - p.ix, Rr = 120 + p.ix, T = 119 - p.iy, B = 120 + p.iy;
+    px(Rr, B, p.cov), px(L, B, p.cov), px(L, T, p.cov), px(Rr, T, p.cov);
+    if (p.ix != p.iy) {
+      int L2 = 119 - p.iy, R2 = 120 + p.iy, T2 = 119 - p.ix, B2 = 120 + p.ix;
+      px(R2, B2, p.cov), px(L2, B2, p.cov), px(L2, T2, p.cov), px(R2, T2, p.cov);
+    }
+  }
+}
+
 // Draws track + filled part (pct 0..100) with gradient, round caps and tip glow.
 void drawGauge(float pct, bool muted) {
   pct = constrain(pct, 0.0f, 100.0f);

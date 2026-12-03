@@ -45,7 +45,7 @@ h2 small{font-size:12px;letter-spacing:0;text-transform:none;font-weight:400;col
   .main{display:contents}
   .side{display:contents}
   .preview{order:0}
-  .main>*{order:1}
+  .main>*,.sysgroups>*{order:1}
   .side>.panel:not(.preview){order:2}
   .panel{padding:15px}
 }
@@ -67,7 +67,9 @@ h2 small{font-size:12px;letter-spacing:0;text-transform:none;font-weight:400;col
 .stat{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 14px;margin:0;font-size:13.5px}
 .stat dt{color:var(--dim)}
 .stat dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cfgio .btns{display:flex;gap:8px;flex-wrap:wrap}
+.cfgio .btns,.testev .btns{display:flex;gap:8px;flex-wrap:wrap}
+.sysgroups{display:contents}
+.testev{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
 .cfgio p{margin:10px 0 0;font-size:12.5px;color:var(--dim)}
 
 /* ---------- buttons */
@@ -199,10 +201,7 @@ body.offline .offline-note{display:block}
       <h2>Віджети <small>показуються по черзі в такому порядку; перетягніть ⠿, щоб змінити</small></h2>
       <ol class="list" id="list"><li class="empty">Завантаження…</li></ol>
     </section>
-    <section class="panel">
-      <h2>Пристрій</h2>
-      <div class="form" id="sys"></div>
-    </section>
+    <div id="sys" class="sysgroups"></div>
   </div>
 </div>
 
@@ -252,7 +251,14 @@ let status = null;
 let online = false;
 let saving = false;
 const openCards = new Set();
-const SYSTEM_SCREENS = { _waiting: "Очікування даних", _portal: "Налаштування Wi-Fi" };
+const SYSTEM_SCREENS = { _waiting: "Очікування даних", _portal: "Налаштування Wi-Fi", _event: "Подія" };
+
+// Test buttons in the "Події" group: the event shows on the display right away, nothing is saved.
+const TEST_EVENTS = [
+  ["Готово", { type: "claude_done", elapsed_sec: 272 }],
+  ["Claude чекає", { type: "alert", kind: "permission" }],
+  ["Ліміт 90%", { type: "limit90", title: "CLAUDE", window: "5 год", pct: 91, reset_sec: 4800 }],
+];
 
 // JSON with sorted keys: key order must not make the page think something changed.
 function canon(v) {
@@ -490,8 +496,38 @@ function card(e) {
   return li;
 }
 
+// System settings, one panel per schema "group" (in schema order).
 function renderSystem() {
-  $("#sys").replaceChildren(...schema.system.map(p => field(p, cfg.system, true)));
+  const groups = new Map();
+  for (const p of schema.system) {
+    const g = p.group || "Пристрій";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(p);
+  }
+  const panels = [...groups].map(([name, params]) => {
+    const form = h("div", { class: "form" }, params.map(p => field(p, cfg.system, true)));
+    const panel = h("section", { class: "panel" }, h("h2", { text: name }), form);
+    if (name === "Події") {
+      const btns = TEST_EVENTS.map(([label, ev]) =>
+        h("button", { class: "btn sm", type: "button", onclick: () => testEvent(label, ev) }, label));
+      panel.append(h("div", { class: "field testev" },
+        h("span", { class: "lbl", text: "Перевірити на дисплеї" }),
+        h("div", { class: "btns" }, btns),
+        h("div", { class: "hint", text: "Подія з'явиться одразу, навіть якщо вимкнена; нічого не зберігається." })));
+    }
+    return panel;
+  });
+  $("#sys").replaceChildren(...panels);
+}
+
+async function testEvent(label, ev) {
+  try {
+    await api("POST", "/api/event", Object.assign({ test: true }, ev));
+    toast("На дисплеї: «" + label + "»");
+    pollSoon(1300);
+  } catch (e) {
+    toast("Не вийшло: " + e.message, "err");
+  }
 }
 
 function fmtUptime(s) {

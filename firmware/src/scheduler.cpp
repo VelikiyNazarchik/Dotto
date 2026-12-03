@@ -4,6 +4,8 @@
 //   FADE_OUT  current frame redrawn at decreasing brightness (blended toward the page color)
 //   FADE_IN   next widget redrawn at increasing brightness (its own animations keep running)
 // With nothing to show it falls back to system screens: setup portal or "waiting for data".
+// Priority events (schedulerEvent) interrupt SHOW, stay eventSettings().showSec, then the
+// interrupted screen comes back. Portal and an explicit "show" cancel pending events.
 #pragma GCC optimize("O2")
 #include <WiFi.h>
 
@@ -62,8 +64,61 @@ class PortalScreen : public Widget {
   bool dirty_ = true;
 };
 
+// Priority event: breathing ring in the event color, icon, title, one line of detail.
+class EventScreen : public Widget {
+ public:
+  const char* id() const override { return "_event"; }
+  const char* name() const override { return "Подія"; }
+  void set(const EventInfo& e) { e_ = e; }
+  const EventInfo& info() const { return e_; }
+  void onShow(uint32_t now) override {
+    t0_ = now;
+    last_ = 0;
+  }
+  bool tick(uint32_t now) override {
+    // ~15 fps is plenty for a slow pulse; a full frame costs ~50 ms (render + push), so faster
+    // would keep loop() busy all the time.
+    if (last_ && now - last_ < 66) return false;
+    last_ = now;
+    phase_ = (now - t0_) % PULSE_MS;
+    return true;
+  }
+  void draw(LGFX_Sprite& s) override {
+    clearFrame();
+    float w = 0.5f - 0.5f * cosf(phase_ * 2 * (float)M_PI / PULSE_MS);  // 0..1..0
+    drawRingSolid(lerpc(C_BG, e_.color, 70 + (int)(185 * w)));
+    text(e_.kicker, CX, 62, &fSmall, C_SUB);
+    uint32_t c = col(e_.color);
+    switch (e_.icon) {
+      case EvIcon::Check:
+        s.drawWideLine(94, 106 - YO, 112, 124 - YO, 5, c);
+        s.drawWideLine(112, 124 - YO, 148, 86 - YO, 5, c);
+        break;
+      case EvIcon::Bang:
+        s.fillSmoothRoundRect(114, 76 - YO, 12, 34, 6, c);
+        s.fillSmoothCircle(120, 124 - YO, 7, c);
+        break;
+      case EvIcon::Number: {
+        int wNum = textWidth(e_.big, &fBig), wPct = textWidth("%", &fLabel) + 2;
+        int x0 = CX - (wNum + wPct) / 2;
+        text(e_.big, x0, 106, &fBig, e_.color, middle_left);
+        text("%", x0 + wNum + 2, 94, &fLabel, e_.color, middle_left);
+        break;
+      }
+    }
+    text(e_.title, CX, 150, &fLabel, C_TITLE);
+    text(e_.sub, CX, 174, &fSmall, C_SUB);
+  }
+
+ private:
+  static constexpr uint32_t PULSE_MS = 1600;
+  EventInfo e_{};
+  uint32_t t0_ = 0, last_ = 0, phase_ = 0;
+};
+
 static WaitingScreen waitingScreen;
 static PortalScreen portalScreen;
+static EventScreen eventScreen;
 
 // ================================================================ playlist
 static PlaylistEntry playlist[16];
@@ -80,6 +135,26 @@ static int holdSlot = -1;         // a forced slot stays on screen for its time 
 static uint32_t stAt = 0, shownAt = 0, lastFadeFrame = 0;
 
 static const uint32_t FADE_OUT_MS = 220, FADE_IN_MS = 280;
+
+// Events: a small FIFO. While one is on screen (evOn) the playlist is paused; when it ends the
+// scheduler goes back to the screen it interrupted (evReturn), which then gets its full time again.
+static EventInfo evQueue[4];
+static int evCount = 0;
+static bool evOn = false, evRestart = false, evDismiss = false;
+static Widget* evReturn = nullptr;
+static int evReturnSlot = -1;
+
+static EventInfo evPop() {
+  EventInfo e = evQueue[0];
+  for (int i = 1; i < evCount; i++) evQueue[i - 1] = evQueue[i];
+  evCount--;
+  return e;
+}
+
+static void evClear() {
+  evOn = evRestart = evDismiss = false;
+  evCount = 0;
+}
 
 static bool usable(int i) { return (playlist[i].enabled || i == holdSlot) && playlist[i].w->visible(); }
 
@@ -152,6 +227,27 @@ bool schedulerShow(const char* id) {
 
 const char* schedulerCurrent() { return cur ? cur->id() : ""; }
 
+void schedulerEvent(const EventInfo& e) {
+  if (evOn && strcmp(eventScreen.info().type, e.type) == 0) {  // same kind on screen: refresh it
+    eventScreen.set(e);
+    evRestart = true;
+    return;
+  }
+  for (int i = 0; i < evCount; i++)
+    if (strcmp(evQueue[i].type, e.type) == 0) {  // same kind already waiting: keep the newest
+      evQueue[i] = e;
+      return;
+    }
+  if (evCount == 4) evPop();  // drop the oldest
+  evQueue[evCount++] = e;
+}
+
+bool schedulerDismissEvent() {
+  if (!evOn) return false;
+  evDismiss = true;
+  return true;
+}
+
 void schedulerLoop() {
   uint32_t now = millis();
 
@@ -159,13 +255,41 @@ void schedulerLoop() {
     Widget* target = cur;
     int slot = curSlot;
     if (portalActive) {
+      evClear();
       target = &portalScreen;
       slot = -1;
-    } else if (forced) {
+    } else if (forced) {  // an explicit "show" wins over events
+      evClear();
       target = forced;
       slot = holdSlot = slotOf(forced);
       forced = nullptr;
       if (target == cur) shownAt = now;  // restart its time
+    } else if (evOn) {
+      if (evRestart) {
+        evRestart = false;
+        shownAt = now;
+      }
+      if (evDismiss || now - shownAt >= eventSettings().showSec * 1000UL) {
+        evDismiss = false;
+        if (evCount) {  // next event right away
+          eventScreen.set(evPop());
+          eventScreen.onShow(now);
+          shownAt = now;
+        } else {  // back to what was on screen before
+          evOn = false;
+          target = evReturn ? evReturn : &waitingScreen;
+          slot = evReturnSlot;
+          if (slot >= 0 && !usable(slot)) slot = nextUsable(slot);
+          if (evReturnSlot >= 0) target = slot >= 0 ? playlist[slot].w : &waitingScreen;
+        }
+      }
+    } else if (evCount) {
+      evReturn = cur;
+      evReturnSlot = curSlot;
+      eventScreen.set(evPop());
+      evOn = true;
+      target = &eventScreen;
+      slot = -1;
     } else if (curSlot < 0 || !usable(curSlot)) {
       holdSlot = -1;
       slot = nextUsable(curSlot < 0 ? -1 : curSlot);

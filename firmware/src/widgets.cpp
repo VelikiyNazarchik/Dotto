@@ -5,7 +5,7 @@
 #include "widgets/limits.h"
 
 Widget* const WIDGETS[] = {
-    new LimitsWidget("claude", "Ліміти Claude", "CLAUDE"),
+    new LimitsWidget("claude", "Ліміти Claude", "CLAUDE", /*claudeCode=*/true),
     new LimitsWidget("codex", "Ліміти Codex", "CODEX"),
 };
 const int WIDGET_COUNT = sizeof(WIDGETS) / sizeof(WIDGETS[0]);

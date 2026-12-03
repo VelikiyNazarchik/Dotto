@@ -7,7 +7,9 @@
 
 class LimitsWidget : public Widget {
  public:
-  LimitsWidget(const char* id, const char* name, const char* title) : id_(id), name_(name), defTitle_(title) {}
+  // claudeCode: this widget also owns the Claude Code event settings (claude_done / alert).
+  LimitsWidget(const char* id, const char* name, const char* title, bool claudeCode = false)
+      : id_(id), name_(name), defTitle_(title), claudeCode_(claudeCode) {}
 
   const char* id() const override { return id_; }
   const char* name() const override { return name_; }
@@ -17,17 +19,32 @@ class LimitsWidget : public Widget {
     t["default"] = defTitle_;
     t["max_len"] = 12;  // wider than that does not fit the arc opening at y=64
     param(params, "show_week", "bool", "Показувати тижневий ліміт")["default"] = true;
+    param(params, "limit_warn", "bool", "Попередження, коли ліміт перейшов 90%")["default"] = true;
+    if (!claudeCode_) return;
+    param(params, "ev_done", "bool", "«Готово», коли Claude Code закінчив задачу")["default"] = true;
+    JsonObject m = param(params, "done_min_sec", "number", "…лише якщо задача йшла довше (секунд)");
+    m["default"] = 30, m["min"] = 0, m["max"] = 3600, m["step"] = 1;
+    m["hint"] = "Щоб дисплей не смикався від коротких відповідей.";
+    param(params, "ev_alert", "bool", "«Claude чекає», коли потрібен дозвіл")["default"] = true;
   }
 
   void configure(JsonObjectConst cfg) override {
     strlcpy(title_, cfg["title"] | defTitle_, sizeof title_);
     showWeek_ = cfg["show_week"] | true;
+    limitWarn_ = cfg["limit_warn"] | true;
+    if (claudeCode_) {
+      EventSettings& ev = eventSettingsMut();
+      ev.done = cfg["ev_done"] | true;
+      ev.alert = cfg["ev_alert"] | true;
+      ev.doneMinSec = constrain(cfg["done_min_sec"] | 30, 0, 3600);
+    }
     full_ = true;
   }
 
   bool onData(JsonObjectConst d, String& err) override {
     if (d["clear"] | false) {
       has_ = false;
+      tripS_ = tripW_ = Trip{};
       return true;
     }
     if (!d["session_pct"].is<float>() && !d["week_pct"].is<float>()) {
@@ -41,6 +58,8 @@ class LimitsWidget : public Widget {
     wReset_ = d["week_reset_sec"].is<long>() ? d["week_reset_sec"].as<long>() : -1;
     updatedMs_ = millis();
     has_ = true;
+    checkLimit(tripS_, sPct_, window_, sReset_);
+    checkLimit(tripW_, wPct_, "тиждень", wReset_);
     return true;
   }
 
@@ -140,6 +159,28 @@ class LimitsWidget : public Widget {
 
  private:
   static constexpr uint32_t ANIM_MS = 900;
+
+  // limit90: fires once when a limit crosses LIMIT_HI, re-arms only after it drops below
+  // LIMIT_REARM (hysteresis: 89↔91 jitter does not repeat it; a window reset to ~0 re-arms it).
+  // The first value after boot only sets the state: being at 95% already is not a "crossing".
+  static constexpr float LIMIT_HI = 90, LIMIT_REARM = 85;
+  struct Trip {
+    bool seen = false, armed = false;
+  };
+  Trip tripS_, tripW_;
+  void checkLimit(Trip& t, float pct, const char* window, long resetSec) {
+    if (pct < 0) return;
+    if (!t.seen) {
+      t.seen = true;
+      t.armed = pct < LIMIT_HI;
+    } else if (t.armed && pct >= LIMIT_HI) {
+      t.armed = false;
+      if (limitWarn_) eventLimit(title_, window, pct, resetSec);
+      else Serial.printf("event: limit90 %s %s %.0f%% (off in %s settings)\n", title_, window, pct, id_);
+    } else if (!t.armed && pct < LIMIT_REARM) {
+      t.armed = true;
+    }
+  }
   long remaining(long atReceive) const {
     long r = atReceive - (long)((millis() - updatedMs_) / 1000);
     return r < 0 ? 0 : r;
@@ -150,7 +191,8 @@ class LimitsWidget : public Widget {
   const char* defTitle_;
   char title_[40] = "";  // UTF-8: 12 Cyrillic letters = 24 bytes
   char window_[16] = "5 год";
-  bool showWeek_ = true;
+  bool showWeek_ = true, limitWarn_ = true;
+  const bool claudeCode_;
 
   bool has_ = false;
   float sPct_ = -1, wPct_ = -1;

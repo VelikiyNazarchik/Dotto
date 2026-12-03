@@ -14,6 +14,7 @@
 //   PUT  /api/config       replace config (normalized, applied, saved)
 //   POST /api/show/{id}    show a widget now
 //   POST /api/data/{id}    data for a widget
+//   POST /api/event        priority event: {"type":"claude_done"|"alert"|"limit90", ...} (events.cpp)
 //   GET  /api/status       device status
 //   POST /update           legacy {"providers":[...]} format
 #pragma GCC optimize("O2")
@@ -27,7 +28,7 @@ static AsyncWebServer server(80);
 static bool started = false;
 
 // ================================================================ command queue
-enum CmdType : uint8_t { CMD_DATA, CMD_LEGACY, CMD_CONFIG, CMD_SHOW };
+enum CmdType : uint8_t { CMD_DATA, CMD_LEGACY, CMD_CONFIG, CMD_SHOW, CMD_EVENT };
 struct Cmd {
   CmdType type;
   char id[24];
@@ -85,6 +86,13 @@ static void buildWidgetsJson() {
   n["max_len"] = 31;
   n["pattern"] = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$";  // same rule as validName() in config.cpp
   n["hint"] = "Адреса сторінки: <ім'я>.local. Латинські малі літери, цифри й дефіс.";
+  n["group"] = "Пристрій";
+  // priority events: which ones are shown is set per widget (limits widgets); here only how long
+  // (config.cpp normalize() has the same default and limits)
+  JsonObject t = param(sys, "event_sec", "number", "Скільки секунд показувати подію");
+  t["default"] = 8, t["min"] = 3, t["max"] = 60, t["step"] = 1, t["group"] = "Події";
+  t["hint"] = "Які події показувати — у налаштуваннях віджетів лімітів. "
+              "Кнопка BOOT на платі (коротке натискання) прибирає подію раніше.";
   serializeJson(d, widgetsJson);
 }
 
@@ -123,6 +131,10 @@ static void enqueueBody(AsyncWebServerRequest* r, CmdType type, const char* id) 
     DeserializationError e = deserializeJson(probe, body, len);
     if (e || !probe.is<JsonObject>()) {
       sendError(r, 400, e ? e.c_str() : "expected a JSON object");
+      return;
+    }
+    if (type == CMD_EVENT && !eventTypeKnown(probe["type"] | "")) {
+      sendError(r, 400, "type must be claude_done, alert or limit90");
       return;
     }
   }
@@ -241,6 +253,9 @@ void apiBegin() {
   server.on(
       "/update", HTTP_POST, [](AsyncWebServerRequest* r) { enqueueBody(r, CMD_LEGACY, ""); }, nullptr, onBody);
 
+  server.on(
+      "/api/event", HTTP_POST, [](AsyncWebServerRequest* r) { enqueueBody(r, CMD_EVENT, ""); }, nullptr, onBody);
+
   // Configurator page: firmware/web/ -> /www/index.html.gz via `pio run -t uploadfs` (see web/prepare_fs.py).
   // The handler finds the .gz itself and sends it with Content-Encoding: gzip.
   server.serveStatic("/", LittleFS, "/www/").setDefaultFile("index.html").setCacheControl("no-cache");
@@ -302,6 +317,9 @@ void apiLoop() {
       case CMD_SHOW:
         ok = schedulerShow(c.id);
         if (!ok) err = "no data to show";
+        break;
+      case CMD_EVENT:
+        ok = eventPost(c.body, c.len, err);  // "failed" here is usually a filter: off / task too short
         break;
     }
     if (!ok) Serial.printf("api: command %d (%s) failed: %s\n", c.type, c.id, err.c_str());

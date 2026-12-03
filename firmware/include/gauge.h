@@ -2,7 +2,8 @@
 //   main.cpp       setup() / loop()
 //   config.cpp     /config.json on LittleFS: load, normalize, apply, save
 //   api.cpp        async HTTP server (REST API), command queue drained by loop()
-//   scheduler.cpp  playlist, fade transitions, system screens (waiting / portal)
+//   scheduler.cpp  playlist, fade transitions, system screens (waiting / portal / event)
+//   events.cpp     priority events (claude_done / alert / limit90): filtering + texts
 //   widgets.cpp    widget registry; widgets live in src/widgets/*.h
 //   gfx.cpp        display, fonts, text helpers, frame push, fade dimming
 //   ring.cpp       colors + anti-aliased ring renderer
@@ -61,6 +62,7 @@ uint32_t pctColor(float p);  // usage color: cyan -> orange -> red
 void buildRing();
 void arcPoint(float deg, int& x, int& y);
 void drawGauge(float pct, bool muted);
+void drawRingSolid(uint32_t c);  // full 360° ring in one color (event screens)
 
 // ---------------------------------------------------------------- drawing helpers (gfx.cpp)
 // All helpers draw into the global sprite `spr` (the one widgets get in draw()).
@@ -91,10 +93,43 @@ bool fsMounted();
 void apiBegin();  // start the async server (once Wi-Fi is up)
 void apiLoop();   // apply queued API commands, refresh the status snapshot (loop() only)
 
+// ---------------------------------------------------------------- events (events.cpp)
+// Priority events interrupt the playlist for a few seconds, then it resumes where it was.
+//   claude_done  Claude Code finished a task that ran >= done_min_sec  (Stop hook)
+//   alert        Claude Code is waiting for you: permission / input  (Notification hook)
+//   limit90      a usage limit crossed 90% (raised by the limits widget, once per crossing)
+// done / alert / doneMinSec are settings of the "claude" limits widget (its configure() sets them),
+// showSec is a system setting; limit90 is switched per limits widget.
+struct EventSettings {
+  bool done = true, alert = true;  // which Claude Code events are shown
+  uint16_t doneMinSec = 30;        // claude_done only for longer tasks
+  uint16_t showSec = 8;            // how long an event stays on screen
+};
+const EventSettings& eventSettings();  // config.cpp
+EventSettings& eventSettingsMut();     // for configure() of the widget that owns some of them
+bool eventTypeKnown(const char* type);
+bool eventPost(const char* json, size_t len, String& err);  // POST /api/event, EVENT on Serial (loop() only)
+void eventLimit(const char* title, const char* window, float pct, long resetSec);  // limit crossed 90%
+
+// What the event screen shows.
+enum class EvIcon : uint8_t { Check, Bang, Number };
+struct EventInfo {
+  char type[16];
+  EvIcon icon;
+  uint32_t color;
+  // UTF-8: a Cyrillic letter takes 2 bytes
+  char kicker[40];  // small line on top
+  char big[8];      // EvIcon::Number: the number
+  char title[48];
+  char sub[64];
+};
+
 // ---------------------------------------------------------------- scheduler (scheduler.cpp)
 void schedulerLoop();
 bool schedulerShow(const char* id);  // jump to a widget now (false if unknown / no data)
 const char* schedulerCurrent();      // id of the widget on screen
+void schedulerEvent(const EventInfo& e);  // show an event now (queued if another one is on screen)
+bool schedulerDismissEvent();             // BOOT short press: drop the event on screen
 
 // ---------------------------------------------------------------- network (net.cpp)
 extern bool portalActive;  // WiFiManager setup portal is open

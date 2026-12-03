@@ -1,6 +1,6 @@
 // Device configuration: /config.json on LittleFS.
 //   {"version":1,
-//    "system":{"name":"dotto"},
+//    "system":{"name":"dotto","event_sec":8},
 //    "playlist":[{"id":"claude","enabled":true,"duration":8,"cfg":{...}}, ...]}
 // Playlist order = show order. Missing or broken file -> defaults. Every config that comes in
 // (file or PUT /api/config) is normalized first: unknown widgets dropped, values clamped,
@@ -35,8 +35,11 @@ static void normalize(JsonVariantConst in, JsonDocument& out) {
   out.clear();
   out["version"] = 1;
   JsonObject sys = out["system"].to<JsonObject>();
-  const char* name = in["system"]["name"] | DEFAULT_NAME;
+  JsonVariantConst s = in["system"];
+  const char* name = s["name"] | DEFAULT_NAME;
   sys["name"] = validName(name) ? name : DEFAULT_NAME;
+  // how long a priority event stays on screen (the per-event switches live in widget settings)
+  sys["event_sec"] = constrain(s["event_sec"] | 8, 3, 60);
 
   JsonArray pl = out["playlist"].to<JsonArray>();
   JsonArrayConst src = in["playlist"].as<JsonArrayConst>();
@@ -100,7 +103,14 @@ bool configBegin() {
   return fsOk;
 }
 
+static EventSettings evs;
+const EventSettings& eventSettings() { return evs; }
+EventSettings& eventSettingsMut() { return evs; }
+
 void configApply() {
+  evs = EventSettings{};  // widget configure() below fills in what belongs to it
+  evs.showSec = cfg["system"]["event_sec"] | 8;
+
   PlaylistEntry entries[16];
   int n = 0;
   for (JsonObjectConst e : cfg["playlist"].as<JsonArrayConst>()) {

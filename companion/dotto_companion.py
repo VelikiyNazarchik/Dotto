@@ -262,6 +262,7 @@ class Device:
         for target in self._http_targets():
             try:
                 if self._send_widgets(target, payload["providers"]):
+                    self._remember(target)
                     return f"http {target}"
                 self._post(target, "/update", payload)
                 return f"http {target} (legacy)"
@@ -272,6 +273,20 @@ class Device:
         if self._send_serial(json.dumps(payload, separators=(",", ":"))):
             return "serial"
         raise RuntimeError("device unreachable (mDNS, fallback IP and USB Serial all failed)")
+
+    def _remember(self, ip: str):
+        """Last working device IP for the Claude Code hook (dotto_hook.py): it then skips the
+        slow mDNS lookup. Written only when it changes."""
+        if getattr(self, "_remembered", None) == ip:
+            return
+        try:
+            APP_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = APP_DIR / "device.json.tmp"
+            tmp.write_text(json.dumps({"ip": ip}), encoding="utf-8")
+            os.replace(tmp, APP_DIR / "device.json")
+            self._remembered = ip
+        except OSError as e:
+            log.debug("could not save device.json: %s", e)
 
     @staticmethod
     def _post(target: str, path: str, obj: dict):

@@ -98,6 +98,10 @@ static void handleSerialLine(String& line) {
     String id = line.substring(5);
     if (schedulerShow(id.c_str())) Serial.printf("OK showing %s\n", id.c_str());
     else Serial.printf("ERR cannot show '%s' (unknown or no data)\n", id.c_str());
+  } else if (line.startsWith("EVENT ")) {  // EVENT {"type":"claude_done","test":true}
+    String json = line.substring(6), err;
+    if (eventPost(json.c_str(), json.length(), err)) Serial.println("OK event");
+    else Serial.printf("ERR %s\n", err.c_str());
   } else if (line.equalsIgnoreCase("RESET_WIFI")) {
     Serial.println("OK resetting Wi-Fi settings");
     resetWifiAndRestart();
@@ -123,7 +127,7 @@ static void handleSerialLine(String& line) {
       Serial.printf("SCAN '%s' rssi=%d ch=%d\n", WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i), (int)WiFi.channel(i));
     WiFi.scanDelete();
   } else {
-    Serial.println("ERR unknown command (JSON, DATA <id> <json>, SHOW <id>, STATUS, PERF, SCAN, RESET_WIFI)");
+    Serial.println("ERR unknown command (JSON, DATA <id> <json>, SHOW <id>, EVENT <json>, STATUS, PERF, SCAN, RESET_WIFI)");
   }
 }
 
@@ -139,12 +143,15 @@ void pollSerial() {
   }
 }
 
+// BOOT button: short press (<1 s) dismisses an event on screen, hold 5 s resets Wi-Fi.
 static void pollBootButton() {
   static uint32_t pressedAt = 0;
   if (digitalRead(BOOT_BTN) == LOW) {
     if (!pressedAt) pressedAt = millis();
     if (millis() - pressedAt > 5000) resetWifiAndRestart();
   } else {
+    uint32_t held = pressedAt ? millis() - pressedAt : 0;
+    if (held >= 30 && held < 1000 && schedulerDismissEvent()) Serial.println("event dismissed (BOOT)");
     pressedAt = 0;
   }
 }
