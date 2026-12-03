@@ -18,14 +18,14 @@ class LimitsWidget : public Widget {
     JsonObject t = param(params, "title", "text", "Заголовок");
     t["default"] = defTitle_;
     t["max_len"] = 12;  // wider than that does not fit the arc opening at y=64
-    param(params, "show_week", "bool", "Показувати тижневий ліміт")["default"] = true;
-    param(params, "limit_warn", "bool", "Попередження, коли ліміт перейшов 90%")["default"] = true;
+    param(params, "show_week", "bool", "Тижневий ліміт")["default"] = true;
+    param(params, "limit_warn", "bool", "Попередження при 90%")["default"] = true;
     if (!claudeCode_) return;
-    param(params, "ev_done", "bool", "«Готово», коли Claude Code закінчив задачу")["default"] = true;
-    JsonObject m = param(params, "done_min_sec", "number", "…лише якщо задача йшла довше (секунд)");
+    param(params, "ev_done", "bool", "Сповіщення «Готово»")["default"] = true;
+    JsonObject m = param(params, "done_min_sec", "number", "Поріг «Готово», секунд");
     m["default"] = 30, m["min"] = 0, m["max"] = 3600, m["step"] = 1;
-    m["hint"] = "Щоб дисплей не смикався від коротких відповідей.";
-    param(params, "ev_alert", "bool", "«Claude чекає», коли потрібен дозвіл")["default"] = true;
+    m["hint"] = "Коротші задачі не показуються.";
+    param(params, "ev_alert", "bool", "Сповіщення «Claude чекає»")["default"] = true;
   }
 
   void configure(JsonObjectConst cfg) override {
