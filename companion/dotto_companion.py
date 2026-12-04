@@ -41,8 +41,13 @@ DEFAULT_CONFIG = {
     "enable_claude": True,
     "enable_codex": True,
     "enable_music": True,         # now playing -> music_eyes widget (needs the winrt packages)
-    "music_interval_sec": 5,
-    "lastfm_api_key": "",         # optional: track mood from Last.fm tags (free key at last.fm/api)
+    "music_interval_sec": 10,     # the device counts the position itself; changes go out at once
+    "gemini_api_key": "",         # mood from lyrics (aistudio.google.com/apikey); empty = Ollama only
+    "gemini_model": "gemini-flash-lite-latest",
+    "ollama_model": "gemma3:4b",  # local fallback when Gemini's quota runs out (ollama.com)
+    "ollama_url": "http://localhost:11434",
+    "music_moods": {},            # your own: {"Artist — Title": "sad", "Artist": "happy"}
+    "settings_port": 47864,       # settings page http://localhost:47864 (this PC only)
 }
 
 # Values below were taken from the Claude Code 2.1.x binary on this machine (see README).
@@ -420,17 +425,31 @@ def main():
     ap.add_argument("--once", action="store_true", help="run one cycle and exit")
     ap.add_argument("--dry-run", action="store_true", help="collect and print, do not send")
     ap.add_argument("--music", action="store_true", help="print what is playing and its mood, do not send")
+    ap.add_argument("--music-stats", action="store_true", help="where the cached track moods came from")
+    ap.add_argument("--settings", action="store_true", help="open the settings page in the browser")
     args = ap.parse_args()
-    setup_logging(console=args.once or args.dry_run or args.music)
+    setup_logging(console=args.once or args.dry_run or args.music or args.music_stats)
     cfg = load_config()
 
-    if args.music:
+    if args.settings:
+        import webbrowser
+        webbrowser.open(f"http://localhost:{int(cfg.get('settings_port', 47864))}")
+        return
+
+    if args.music or args.music_stats:
         from sources.music import MoodFinder, now_playing
+        finder = MoodFinder(cfg)
+        if args.music_stats:
+            st = finder.stats()
+            total = sum(st.values()) or 1
+            for src, n in st.most_common():
+                print(f"{src:13} {n:5}  {100 * n / total:4.0f}%")
+            return
         np = now_playing()
         if np:
-            finder = MoodFinder(cfg.get("lastfm_api_key", ""))
-            np["mood"] = (finder.lookup if finder.needs_lookup(np["artist"], np["title"])
-                          else finder.quick)(np["artist"], np["title"])
+            a, t = np["artist"], np["title"]
+            np["mood"], np["mood_source"] = (finder.lookup(a, t, np["dur"]) if finder.needs_lookup(a, t)
+                                             else finder.quick(a, t))
         print(json.dumps(np, ensure_ascii=False, indent=2))
         return
 
@@ -451,12 +470,16 @@ def main():
 
     log.info("companion started (interval %ss)", cfg["interval_sec"])
     dev = Device(cfg)
+    watcher = None
     if cfg.get("enable_music", True):
         try:
             from sources.music import MusicWatcher
-            MusicWatcher(dev.post_widget, cfg).start()
+            watcher = MusicWatcher(dev.post_widget, cfg)
+            watcher.start()
         except ImportError as e:
             log.warning("music: disabled, winrt packages missing (%s); run install.ps1 again", e)
+    from settings_server import Settings, serve
+    serve(Settings(cfg, CONFIG_PATH, watcher, int(cfg.get("settings_port", 47864))))
     while True:
         try:
             payload = collect(cfg)

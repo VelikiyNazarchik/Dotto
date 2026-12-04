@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dotto · компаньйон</title>
+<style>
+:root{
+  --bg:#070a0e; --panel:#0d131a; --panel2:#121a23; --line:#1d2833; --line2:#283542;
+  --text:#dde5ec; --sub:#93a1ae; --dim:#5f6c79;
+  --acc:#2ee6f0; --acc-ink:#04232a; --ok:#3ddc84; --warn:#f0a43a; --err:#ff6b6b;
+  --r:16px; --r-sm:10px;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--acc)}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:baseline;gap:12px;padding:14px 20px;background:rgba(7,10,14,.9);border-bottom:1px solid var(--line)}
+.top b{font-size:17px}.top span{color:var(--dim);font-size:13px}
+main{max-width:760px;margin:0 auto;padding:20px 16px 60px;display:grid;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px}
+h2{margin:0 0 14px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--sub)}
+.field{display:grid;gap:6px;margin-bottom:14px}
+.field label{font-size:13px;color:var(--sub)}
+.hint{font-size:12.5px;color:var(--dim)}
+.in{height:38px;width:100%;max-width:420px;padding:0 11px;border-radius:var(--r-sm);border:1px solid var(--line2);background:var(--bg);color:inherit;font:inherit;outline:none}
+.in:focus{border-color:var(--acc)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--line2);background:var(--panel2);color:inherit;font:inherit;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--acc)}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:var(--acc-ink);font-weight:600}
+.btn.small{height:30px;padding:0 10px;font-size:13px}
+.btn.danger:hover{border-color:var(--err);color:var(--err)}
+.btn:disabled{opacity:.45;cursor:default}
+.now .track{font-size:18px;font-weight:600}
+.now .artist{color:var(--sub)}
+.now .mood{margin:8px 0 14px;color:var(--sub);font-size:14px}
+.now .mood b{color:var(--acc)}
+.idle{color:var(--dim)}
+.result{margin-top:12px;font-size:14px;display:grid;gap:4px}
+.result .ok{color:var(--ok)}.result .bad{color:var(--warn)}
+table{width:100%;border-collapse:collapse}
+td{padding:4px 6px 4px 0;vertical-align:middle}
+td:first-child{width:100%}
+td .in{max-width:none}
+select.in{width:auto;min-width:140px}
+.stats{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px}
+.stats dt{color:var(--sub)}.stats dd{margin:0}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);padding:11px 16px;border-radius:11px;background:#141e28;border:1px solid var(--line2);font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.show{opacity:1}.toast.err{border-color:var(--err)}
+details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-bottom:10px}
+</style>
+</head>
+<body>
+<div class="top"><b>Dotto · компаньйон</b><span>налаштування на цьому комп'ютері, на дисплей не передаються</span></div>
+<main>
+
+<section class="panel now">
+  <h2>Зараз грає</h2>
+  <div id="now"><div class="idle">…</div></div>
+</section>
+
+<section class="panel">
+  <h2>Мовна модель для настрою</h2>
+  <p class="hint" style="margin:0 0 14px">Настрій визначається за текстом пісні. Спершу Gemini, а коли закінчується його безкоштовний ліміт — Ollama на цьому ПК.</p>
+  <div class="field">
+    <label for="key">Ключ Gemini API</label>
+    <div class="row">
+      <input class="in" id="key" type="password" autocomplete="off" spellcheck="false" placeholder="вставте ключ">
+      <button class="btn small danger" id="keyClear" type="button" hidden>Видалити ключ</button>
+    </div>
+    <div class="hint" id="keyHint">Створіть безкоштовно на <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Ключ зберігається лише в companion\config.json.</div>
+  </div>
+  <div class="field">
+    <label for="gm">Модель Gemini</label>
+    <input class="in" id="gm" spellcheck="false">
+  </div>
+  <div class="field">
+    <label for="om">Модель Ollama</label>
+    <input class="in" id="om" spellcheck="false">
+    <div class="hint">Встановіть <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> і виконайте <code>ollama pull &lt;модель&gt;</code>. Працює без інтернету й без лімітів.</div>
+  </div>
+  <details><summary>Додатково</summary>
+    <div class="field"><label for="ou">Адреса Ollama</label><input class="in" id="ou" spellcheck="false"></div>
+  </details>
+  <div class="row">
+    <button class="btn primary" id="saveModel" type="button">Зберегти</button>
+    <button class="btn" id="test" type="button">Перевірити</button>
+  </div>
+  <div class="result" id="testResult"></div>
+</section>
+
+<section class="panel">
+  <h2>Свої пісні</h2>
+  <p class="hint" style="margin:0 0 12px">Завжди важливіше за модель. «Виконавець — Назва» для пісні або лише «Виконавець» для всіх його пісень.</p>
+  <table><tbody id="list"></tbody></table>
+  <div class="row" style="margin-top:10px">
+    <button class="btn" id="add" type="button">Додати</button>
+    <button class="btn primary" id="saveList" type="button">Зберегти список</button>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>Звідки беруться настрої</h2>
+  <dl class="stats" id="stats"></dl>
+</section>
+
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const MOODS = {happy: "Весела", sad: "Сумна", love: "Про кохання", neutral: "Звичайна"};
+const SRC = {list: "твій список", gemini: "Gemini", ollama: "Ollama", title: "за назвою", "no-lyrics": "текст не знайдено",
+             instrumental: "інструментал"};
+const $ = id => document.getElementById(id);
+let cfg = null;
+
+function toast(msg, bad) {
+  const t = $("toast"); t.textContent = msg; t.className = "toast show" + (bad ? " err" : "");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "toast", 2600);
+}
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+  return j;
+}
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e;
+}
+function moodSelect(value) {
+  const s = el("select", {className: "in"});
+  for (const [k, v] of Object.entries(MOODS)) s.append(el("option", {value: k, textContent: v, selected: k === value}));
+  return s;
+}
+
+function showSettings(c) {
+  cfg = c;
+  $("key").value = "";
+  $("key").placeholder = c.gemini_key_set ? `ключ задано (${c.gemini_key_hint}); вставте новий, щоб замінити` : "вставте ключ";
+  $("keyClear").hidden = !c.gemini_key_set;
+  $("gm").value = c.gemini_model; $("om").value = c.ollama_model; $("ou").value = c.ollama_url;
+  const tb = $("list"); tb.textContent = "";
+  for (const [name, mood] of Object.entries(c.music_moods)) addRow(name, mood);
+}
+function addRow(name = "", mood = "sad") {
+  const del = el("button", {className: "btn small danger", type: "button", textContent: "✕", title: "Прибрати"});
+  const tr = el("tr", {}, el("td", {}, el("input", {className: "in", value: name, placeholder: "Виконавець — Назва"})),
+                el("td", {}, moodSelect(mood)), el("td", {}, del));
+  del.onclick = () => tr.remove();
+  $("list").append(tr);
+  return tr;
+}
+
+async function save(body, okMsg) {
+  try { showSettings(await api("/api/settings", body)); toast(okMsg); }
+  catch (e) { toast("Не збережено: " + e.message, true); }
+}
+$("saveModel").onclick = () => {
+  const body = {gemini_model: $("gm").value, ollama_model: $("om").value, ollama_url: $("ou").value};
+  if ($("key").value.trim()) body.gemini_api_key = $("key").value.trim();
+  save(body, "Збережено, вже діє");
+};
+$("keyClear").onclick = () => { if (confirm("Видалити ключ Gemini з config.json?")) save({gemini_key_clear: true}, "Ключ видалено"); };
+$("add").onclick = () => addRow().querySelector("input").focus();
+$("saveList").onclick = () => {
+  const moods = {};
+  for (const tr of $("list").rows) {
+    const name = tr.querySelector("input").value.trim();
+    if (name) moods[name] = tr.querySelector("select").value;
+  }
+  save({music_moods: moods}, "Список збережено");
+};
+$("test").onclick = async () => {
+  const b = $("test"); b.disabled = true; b.textContent = "Перевіряю…";
+  try {
+    const r = await api("/api/test", {});
+    const line = (name, text) => el("div", {className: text.startsWith("працює") ? "ok" : "bad"}, `${name}: ${text}`);
+    $("testResult").replaceChildren(line("Gemini", r.gemini), line("Ollama", r.ollama));
+  } catch (e) { toast("Помилка: " + e.message, true); }
+  b.disabled = false; b.textContent = "Перевірити";
+};
+
+async function refresh() {
+  try {
+    const s = await api("/api/status");
+    const box = $("now");
+    if (!s.now) box.replaceChildren(el("div", {className: "idle", textContent: "Нічого не грає"}));
+    else {
+      const n = s.now, scope = el("select", {className: "in"},
+        el("option", {value: "track", textContent: "лише ця пісня"}),
+        el("option", {value: "artist", textContent: "усі пісні виконавця"}));
+      const btns = Object.entries(MOODS).map(([k, v]) => {
+        const b = el("button", {className: "btn" + (k === n.mood ? " primary" : ""), type: "button", textContent: v});
+        b.onclick = async () => {
+          try { const r = await api("/api/now-mood", {mood: k, scope: scope.value}); toast(`«${r.name}» — ${MOODS[k]}`);
+                showSettings(await api("/api/settings")); refresh(); }
+          catch (e) { toast(e.message, true); }
+        };
+        return b;
+      });
+      if (!box.querySelector("select") || box.dataset.track !== n.artist + "\u001f" + n.title + n.mood) {
+        box.dataset.track = n.artist + "\u001f" + n.title + n.mood;
+        box.replaceChildren(
+          el("div", {className: "track", textContent: n.title}),
+          el("div", {className: "artist", textContent: n.artist + (n.playing ? "" : " · пауза")}),
+          el("div", {className: "mood"}, "Настрій: ", el("b", {textContent: MOODS[n.mood] || n.mood}),
+             ` (${SRC[n.source] || n.source})`),
+          el("div", {className: "row"}, ...btns, scope));
+      }
+    }
+    const st = $("stats"); st.textContent = "";
+    const total = Object.values(s.stats).reduce((a, b) => a + b, 0);
+    if (!total) st.append(el("dd", {className: "idle", textContent: "Ще нічого не проаналізовано"}));
+    for (const [k, v] of Object.entries(s.stats).sort((a, b) => b[1] - a[1]))
+      st.append(el("dt", {textContent: SRC[k] || k}), el("dd", {textContent: `${v} (${Math.round(100 * v / total)}%)`}));
+  } catch (e) { /* companion restarting */ }
+}
+
+api("/api/settings").then(showSettings).catch(e => toast("Компаньйон не відповідає: " + e.message, true));
+refresh(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

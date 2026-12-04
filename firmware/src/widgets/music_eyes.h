@@ -16,7 +16,10 @@ class MusicEyesWidget : public Widget {
   const char* name() const override { return "Музика"; }
 
   void describe(JsonArray params) override {
-    param(params, "eye_color", "color", "Колір очей")["default"] = "#2ee6f0";
+    JsonObject e = param(params, "eye_color", "color", "Колір очей");
+    e["default"] = "#2ee6f0";
+    e["hint"] = "Ключ Gemini, модель і свої пісні з настроями — на сторінці компаньйона: http://localhost:47864 "
+                "(відкривається лише на ПК, де він запущений).";
     param(params, "show_artist", "bool", "Виконавець")["default"] = true;
     JsonObject i = param(params, "interrupt", "bool", "Показати одразу, коли почався новий трек");
     i["default"] = true;

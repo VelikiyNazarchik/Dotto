@@ -136,6 +136,7 @@ h2 small{font-size:12px;letter-spacing:0;text-transform:none;font-weight:400;col
 .field>label,.field .lbl{font-size:13px;color:var(--sub)}
 .field.row{grid-template-columns:minmax(0,1fr) auto;align-items:center}
 .field .hint{font-size:12px;color:var(--dim)}
+.hint a{color:var(--acc)}
 .field .err{font-size:12px;color:var(--err);display:none}
 .field.invalid .err{display:block}
 .field.invalid input{border-color:var(--err)}
@@ -219,6 +220,19 @@ body.offline .offline-note{display:block}
 // Every form is built from the schemas, so a new widget in the firmware needs no change here.
 
 const $ = (s, r = document) => r.querySelector(s);
+// Hint text with http(s) links made clickable (text nodes only, no HTML from the device).
+function hintEl(text) {
+  const d = h("div", { class: "hint" });
+  for (const part of String(text).split(/(https?:\/\/[^\s)]+)/)) {
+    if (/^https?:\/\//.test(part)) {
+      const a = document.createElement("a");
+      a.href = part; a.textContent = part.replace(/^https?:\/\//, ""); a.target = "_blank"; a.rel = "noopener";
+      d.append(a);
+    } else if (part) d.append(part);
+  }
+  return d;
+}
+
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -427,7 +441,7 @@ function field(p, obj, keep) {
       wrap.append(label(), ctl);
     }
   }
-  if (p.hint) wrap.append(h("div", { class: "hint", text: p.hint }));
+  if (p.hint) wrap.append(hintEl(p.hint));
   wrap.append(err);
   return wrap;
 }
@@ -733,14 +747,17 @@ async function importConfig(file) {
 }
 
 // ------------------------------------------------------------------ status polling
-let pollTimer = 0;
+let pollTimer = 0, pollFails = 0;
 async function poll() {
   clearTimeout(pollTimer);
   try {
     status = await api("GET", "/api/status");
     online = true;
-  } catch (_) {
-    online = false;
+    pollFails = 0;
+  } catch (e) {
+    // "busy" (503) is an answer: the device is there, just short on memory for a moment.
+    // Offline only after two real failures in a row (timeout / network), so it does not flicker.
+    if (!e.busy && ++pollFails >= 2) online = false;
   }
   renderLive();
   updateBar();

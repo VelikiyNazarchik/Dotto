@@ -222,7 +222,10 @@ void apiBegin() {
   });
 
   server.on("/api/widgets", HTTP_GET,
-            [](AsyncWebServerRequest* r) { r->send(200, "application/json", widgetsJson); });
+            [](AsyncWebServerRequest* r) {
+              // straight from the string, no 3 KB copy per request (heap is tight; widgetsJson never changes)
+              r->send(200, "application/json", (const uint8_t*)widgetsJson.c_str(), widgetsJson.length());
+            });
 
   server.on("/api/config", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (!fsMounted() || !LittleFS.exists("/config.json")) return sendError(r, 503, "config not stored");
