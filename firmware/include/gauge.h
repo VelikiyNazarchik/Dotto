@@ -76,6 +76,7 @@ void pageDots(int n, int active);
 // Partial push: while the scheduler allows it, a widget may limit this frame to the arc
 // between two percentages + the big number. Returns true if the frame is partial.
 bool setDirtyForArc(float p0, float p1);
+bool setDirtyRect(int x0, int y0, int x1, int y1);  // same for any rectangle (screen coords, inclusive)
 void pushFrame();               // push dirty rect (or full frame), then reset clip/partial state
 void dimFrame(uint8_t level);   // blend the frame toward the page color (255 = unchanged)
 void showStatus(const char* title, const char* l1, const char* l2 = nullptr, const char* l3 = nullptr,
@@ -130,6 +131,8 @@ bool schedulerShow(const char* id);  // jump to a widget now (false if unknown /
 const char* schedulerCurrent();      // id of the widget on screen
 void schedulerEvent(const EventInfo& e);  // show an event now (queued if another one is on screen)
 bool schedulerDismissEvent();             // BOOT short press: drop the event on screen
+bool schedulerEventOn();                  // an event is on screen or waiting
+bool schedulerEnabled(const char* id);    // the widget is switched on in the playlist
 
 // ---------------------------------------------------------------- network (net.cpp)
 extern bool portalActive;  // WiFiManager setup portal is open

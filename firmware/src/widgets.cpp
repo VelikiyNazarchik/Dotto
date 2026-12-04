@@ -4,11 +4,13 @@
 #include "widget.h"
 #include "widgets/clock.h"
 #include "widgets/limits.h"
+#include "widgets/music_eyes.h"
 
 Widget* const WIDGETS[] = {
     new LimitsWidget("claude", "Ліміти Claude", "CLAUDE", /*claudeCode=*/true),
     new LimitsWidget("codex", "Ліміти Codex", "CODEX"),
     new ClockWidget(),
+    new MusicEyesWidget(),
 };
 const int WIDGET_COUNT = sizeof(WIDGETS) / sizeof(WIDGETS[0]);
 

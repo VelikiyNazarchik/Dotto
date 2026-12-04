@@ -4,5 +4,8 @@
   "serial_port": "auto",
   "interval_sec": 60,
   "enable_claude": true,
-  "enable_codex": true
+  "enable_codex": true,
+  "enable_music": true,
+  "music_interval_sec": 5,
+  "lastfm_api_key": ""
 }

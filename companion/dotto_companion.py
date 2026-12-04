@@ -1,5 +1,6 @@
 """Dotto companion: collects Claude Code / Codex usage limits and pushes them
 to the ESP32 display every 60 s (HTTP to dotto.local, fallback IP, or USB Serial).
+Also sends what is playing (Windows media controls) to the music_eyes widget, see sources/music.py.
 
 Only percentages and seconds-until-reset ever leave this PC for the device.
 OAuth tokens are read locally, used only against Anthropic's own API, and never logged.
@@ -7,6 +8,7 @@ OAuth tokens are read locally, used only against Anthropic's own API, and never 
     pythonw dotto_companion.py            # run forever (background)
     python  dotto_companion.py --once     # one cycle, print the payload
     python  dotto_companion.py --dry-run  # collect + print, do not send
+    python  dotto_companion.py --music    # print what is playing + its mood, do not send
 """
 from __future__ import annotations
 
@@ -38,6 +40,9 @@ DEFAULT_CONFIG = {
     "codex_home": str(Path(os.environ.get("CODEX_HOME", HOME / ".codex"))),
     "enable_claude": True,
     "enable_codex": True,
+    "enable_music": True,         # now playing -> music_eyes widget (needs the winrt packages)
+    "music_interval_sec": 5,
+    "lastfm_api_key": "",         # optional: track mood from Last.fm tags (free key at last.fm/api)
 }
 
 # Values below were taken from the Claude Code 2.1.x binary on this machine (see README).
@@ -274,6 +279,20 @@ class Device:
             return "serial"
         raise RuntimeError("device unreachable (mDNS, fallback IP and USB Serial all failed)")
 
+    def post_widget(self, widget: str, data: dict):
+        """POST /api/data/<widget> over HTTP only (no serial: called every few seconds)."""
+        err = None
+        for target in self._http_targets():
+            try:
+                self._post(target, f"/api/data/{widget}", data)
+                self._remember(target)
+                return
+            except Exception as e:  # noqa: BLE001
+                err = e
+                if target == self.cached_ip:
+                    self.cached_ip = None
+        raise RuntimeError(f"device unreachable ({err})")
+
     def _remember(self, ip: str):
         """Last working device IP for the Claude Code hook (dotto_hook.py): it then skips the
         slow mDNS lookup. Written only when it changes."""
@@ -400,9 +419,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="run one cycle and exit")
     ap.add_argument("--dry-run", action="store_true", help="collect and print, do not send")
+    ap.add_argument("--music", action="store_true", help="print what is playing and its mood, do not send")
     args = ap.parse_args()
-    setup_logging(console=args.once or args.dry_run)
+    setup_logging(console=args.once or args.dry_run or args.music)
     cfg = load_config()
+
+    if args.music:
+        from sources.music import MoodFinder, now_playing
+        np = now_playing()
+        if np:
+            finder = MoodFinder(cfg.get("lastfm_api_key", ""))
+            np["mood"] = (finder.lookup if finder.needs_lookup(np["artist"], np["title"])
+                          else finder.quick)(np["artist"], np["title"])
+        print(json.dumps(np, ensure_ascii=False, indent=2))
+        return
 
     if args.once or args.dry_run:
         payload = collect(cfg)
@@ -421,6 +451,12 @@ def main():
 
     log.info("companion started (interval %ss)", cfg["interval_sec"])
     dev = Device(cfg)
+    if cfg.get("enable_music", True):
+        try:
+            from sources.music import MusicWatcher
+            MusicWatcher(dev.post_widget, cfg).start()
+        except ImportError as e:
+            log.warning("music: disabled, winrt packages missing (%s); run install.ps1 again", e)
     while True:
         try:
             payload = collect(cfg)

@@ -113,6 +113,16 @@ bool setDirtyForArc(float p0, float p1) {
 }
 
 // Blend every pixel toward the page color in place: no second frame buffer needed.
+// Partial push of any screen rectangle (screen coordinates, inclusive), for widgets whose
+// animation stays in one area. Drawing outside it is clipped. False = draw a full frame.
+bool setDirtyRect(int x0, int y0, int x1, int y1) {
+  if (!allowPartial || !spr16) return false;
+  dirtyX0 = x0; dirtyY0 = y0; dirtyX1 = x1; dirtyY1 = y1;
+  partialPush = true;
+  spr.setClipRect(x0, y0 - YO, x1 - x0 + 1, y1 - y0 + 1);
+  return true;
+}
+
 void dimFrame(uint8_t level) {
   if (level == 255 || !spr16) return;
   const int bgR = R8(C_BG) >> 3, bgG = G8(C_BG) >> 2, bgB = B8(C_BG) >> 3;

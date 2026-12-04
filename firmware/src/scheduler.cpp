@@ -242,6 +242,14 @@ void schedulerEvent(const EventInfo& e) {
   evQueue[evCount++] = e;
 }
 
+bool schedulerEventOn() { return evOn || evCount > 0; }
+
+bool schedulerEnabled(const char* id) {
+  for (int i = 0; i < slotCount; i++)
+    if (strcmp(playlist[i].w->id(), id) == 0) return playlist[i].enabled;
+  return false;
+}
+
 bool schedulerDismissEvent() {
   if (!evOn) return false;
   evDismiss = true;
