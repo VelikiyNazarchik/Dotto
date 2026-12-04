@@ -38,6 +38,7 @@ static void storeCreds() {
   Serial.printf("Saved Wi-Fi credentials for '%s'\n", s.c_str());
 }
 static bool haveCreds() { return !savedSsid.isEmpty(); }
+static void closePortal();  // below, with the rest of the Wi-Fi policy
 
 // SuperMini boards often fail to associate at full TX power (antenna mismatch), and the
 // TX power limit only sticks when it is set after WiFi.begin().
@@ -47,7 +48,16 @@ static void beginSaved() {
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
 }
 
+// The radio sometimes stays IDLE after a reset (status 0, never associates; seen with a Tenda
+// router after quick reboots): switching it fully off and on before a new attempt fixes that.
+static void radioRestart() {
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  delay(300);
+}
+
 static bool connectSaved(uint32_t timeoutMs) {
+  radioRestart();
   beginSaved();
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) {
@@ -71,7 +81,9 @@ static void resetWifiAndRestart() {
 // ================================================================ network services
 // Started only once the station is connected: while the setup portal runs,
 // WiFiManager owns port 80 and our server would shadow its pages.
+static bool servicesStarted = false;  // our HTTP server owns port 80 from then on: no portal anymore
 static void startNetServices() {
+  servicesStarted = true;
   apiBegin();
   if (!mdnsStarted && MDNS.begin(deviceName())) {
     MDNS.addService("http", "tcp", 80);
@@ -117,7 +129,7 @@ static void handleSerialLine(String& line) {
                   statRenderUs, statGaugeUs, statRingUs, statPushUs, spr16 ? "16bit" : "8bit", bootFreeHeap,
                   bootLargestBlock);
   } else if (line.equalsIgnoreCase("WIFI_RETRY")) {
-    if (portalActive) { wm.stopConfigPortal(); portalActive = false; }
+    if (portalActive) closePortal();
     bool ok = connectSaved(20000);
     Serial.printf("WIFI_RETRY %s ip=%s\n", ok ? "ok" : "fail", WiFi.localIP().toString().c_str());
     if (ok) startNetServices();
@@ -157,6 +169,33 @@ static void pollBootButton() {
 }
 
 // ================================================================ setup / loop hooks
+// Wi-Fi policy:
+//  - boot: BOOT_TRIES attempts with the saved network, radio restarted in between;
+//  - still nothing: keep retrying every 30 s; after PORTAL_AFTER_MS of failures open the setup
+//    portal (only if we never connected since boot: later our server owns port 80);
+//  - portal open, nobody connected to it: every PORTAL_RETRY_MS close it and retry the saved
+//    network (a router that came back is picked up; the portal reopens after PORTAL_AFTER_MS);
+//  - no saved network: portal right away, as before.
+static const int BOOT_TRIES = 3;
+static const uint32_t PORTAL_AFTER_MS = 3 * 60 * 1000, PORTAL_RETRY_MS = 90 * 1000;
+static uint32_t failSince = 0, portalSince = 0;
+
+static void openPortal() {
+  Serial.println("Wi-Fi not connected; starting setup portal " + String(AP_NAME));
+  wm.startConfigPortal(AP_NAME);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);  // the SuperMini AP is unreliable at full power too
+  portalActive = true;
+  portalSince = millis();
+}
+
+// Close the portal and free what it holds (web server, DNS, the access point itself).
+static void closePortal() {
+  wm.stopConfigPortal();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  portalActive = false;
+}
+
 void netSetup() {
   pinMode(BOOT_BTN, INPUT_PULLUP);
   showStatus("Wi-Fi…", "Підключення до мережі");
@@ -173,9 +212,9 @@ void netSetup() {
 
   bool ok = false;
   loadCreds();
-  if (haveCreds()) {
-    ok = connectSaved(20000);
-    if (!ok) { delay(500); ok = connectSaved(20000); }
+  for (int i = 1; haveCreds() && !ok && i <= BOOT_TRIES; i++) {
+    if (i > 1) showStatus("Wi-Fi…", "Підключення до мережі", (String("спроба ") + i + " з " + BOOT_TRIES).c_str());
+    ok = connectSaved(i == 1 ? 10000 : i < BOOT_TRIES ? 20000 : 30000);  // a good connect takes ~5 s
   }
   if (ok) {
     startNetServices();
@@ -184,11 +223,11 @@ void netSetup() {
     Serial.printf("Wi-Fi connected to %s, IP %s, RSSI %d\n", WiFi.SSID().c_str(), ip.c_str(), WiFi.RSSI());
     showStatus("Підключено", ssid.c_str(), ("IP " + ip).c_str(), (String(deviceName()) + ".local").c_str());
     delay(2500);
+  } else if (haveCreds()) {
+    Serial.println("Wi-Fi not connected; retrying in the background, setup portal in 3 min");
+    failSince = millis();  // netLoop keeps retrying, opens the portal if it never works
   } else {
-    Serial.println("Wi-Fi not connected; starting setup portal " + String(AP_NAME));
-    wm.startConfigPortal(AP_NAME);
-    WiFi.setTxPower(WIFI_POWER_8_5dBm);  // the SuperMini AP is unreliable at full power too
-    portalActive = true;
+    openPortal();
   }
 }
 
@@ -202,14 +241,22 @@ void netLoop() {
 
   if (portalActive) {
     if (wm.process()) {  // credentials entered and connected
-      portalActive = false;
+      closePortal();
       WiFi.setTxPower(WIFI_POWER_8_5dBm);
       Serial.println("Portal: Wi-Fi configured");
     } else if (!wm.getConfigPortalActive()) {
-      portalActive = false;  // portal timed out; fall back to retrying saved Wi-Fi
+      closePortal();  // portal timed out; fall back to retrying saved Wi-Fi
       Serial.println("Portal closed (timeout)");
       if (haveCreds()) beginSaved();
       lastWifiTry = now;
+      failSince = now;
+    } else if (haveCreds() && WiFi.softAPgetStationNum() == 0 && now - portalSince > PORTAL_RETRY_MS) {
+      Serial.println("Portal unused; closing it and retrying the saved Wi-Fi");
+      closePortal();
+      radioRestart();
+      beginSaved();
+      lastWifiTry = now;
+      failSince = now;
     }
   }
 
@@ -225,7 +272,11 @@ void netLoop() {
   }
   if (!up && !portalActive && haveCreds() && now - lastWifiTry > 30000) {
     lastWifiTry = now;
+    radioRestart();
     beginSaved();
+    if (!failSince) failSince = now;
+    if (!servicesStarted && now - failSince > PORTAL_AFTER_MS) openPortal();
   }
+  if (up) failSince = 0;
   wasUp = up;
 }
