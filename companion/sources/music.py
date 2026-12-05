@@ -138,6 +138,26 @@ def clean_track(artist: str, title: str) -> tuple[str, str]:
     return artist or "", title or ""
 
 
+# Not songs: shown on the display like any track, but no lyrics / model lookup for them.
+_VOICE_TITLE = re.compile(r"^\W*((today|yesterday)\s+at|сьогодні\s+о|вчора\s+о|сегодня\s+в|вчера\s+в)?\W*"
+                          r"(\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?)?\W*(at|о|в)?\W*\d{1,2}:\d{2}\W*$", re.I)
+_MEDIA_FILE = re.compile(r"\.(mp4|mov|mkv|webm|avi|m4v|ogg|oga|opus)\s*$", re.I)
+LONG_SEC = 20 * 60
+
+
+def not_a_song(app: str, title: str, dur: int) -> str | None:
+    """Why this is not a song (a voice message, a video file, a long video / stream), or None.
+    Telegram as a whole is not skipped: music played there is still music; its voice messages
+    are titled with just a date/time, which the first rule catches."""
+    if _VOICE_TITLE.match(title or ""):
+        return "voice message"
+    if _MEDIA_FILE.search(title or ""):
+        return "media file"
+    if dur > LONG_SEC:
+        return "long video"
+    return None
+
+
 def mood_from_title(title: str) -> str:
     t = title.lower()
     return "love" if any(w in t for w in TITLE_LOVE) else "neutral"
@@ -233,8 +253,8 @@ class MoodFinder:
             return mood, "no-lyrics"
         try:
             mood, src = self.classify(artist, title, lyrics)
-        except LLMUnavailable:  # not cached: try again next time the track plays
-            return mood_from_title(title), "title"
+        except LLMUnavailable:  # not cached: the watcher tries again while the track plays
+            return mood_from_title(title), "pending"
         self._remember(artist, title, mood, src)
         return mood, src
 
@@ -358,6 +378,14 @@ class MoodFinder:
             self.ollama_off_until = time.time() + 600  # not installed / not running / no model
             raise LLMUnavailable(type(e).__name__) from None
 
+    def retry_in(self) -> float:
+        """Seconds until a model may answer again (Gemini or Ollama, whichever is sooner)."""
+        now = time.time()
+        waits = [max(0.0, self.ollama_off_until - now)]
+        if self.gemini_key:
+            waits.append(max(0.0, self.gemini_off_until - now))
+        return min(waits)
+
     def stats(self) -> Counter:
         return Counter(v.get("src", "?") for v in self.cache.values())
 
@@ -379,6 +407,7 @@ async def _now_playing() -> dict | None:
         pos += (datetime.now(timezone.utc) - tl.last_updated_time).total_seconds()
     artist, title = clean_track(props.artist or props.album_artist or "", props.title or "")
     return {
+        "app": s.source_app_user_model_id or "",
         "title": title,
         "artist": artist,
         "dur": int(dur),
@@ -407,6 +436,28 @@ class MusicWatcher(threading.Thread):
         self.source = ""
         self.track = None  # (artist, title) on screen
         self.data: dict = {}
+        self.clock_base, self.clock_since = 0.0, None  # own play time, for players without a timeline
+        self.had_timeline = False
+
+    def _position(self, np: dict) -> int | None:
+        """Position in seconds, None = don't send one (the display keeps counting on its own).
+        Browsers often report no timeline (length and position 0), or report one and drop it to
+        0 for a moment. Sending those zeros reset the time on the display every few seconds, so:
+        - a track that had a real timeline: a momentary 0 is ignored;
+        - a player that never gives one: we count the time since the track started ourselves,
+          pausing with the player."""
+        now = time.time()
+        if np["playing"] and self.clock_since is None:
+            self.clock_since = now
+        elif not np["playing"] and self.clock_since is not None:
+            self.clock_base += now - self.clock_since
+            self.clock_since = None
+        if np["dur"] > 0 or np["pos"] > 0:
+            self.had_timeline = True
+            return np["pos"]
+        if self.had_timeline:
+            return None
+        return int(self.clock_base + (now - self.clock_since if self.clock_since else 0))
 
     def set_mood(self, mood: str, source: str):
         """Mood for the track on screen, from the settings page buttons."""
@@ -438,20 +489,30 @@ class MusicWatcher(threading.Thread):
             key = (*track, np["playing"])
             if track != self.track:
                 self.track = track
+                self.clock_base, self.clock_since, self.had_timeline = 0.0, None, False
                 self.mood, self.source = self.moods.quick(*track)
-                log.info("music: new track, mood %s (%s)", self.mood, self.source)
-                if self.moods.needs_lookup(*track):
-                    self.jobs.put((track, np["dur"]))
+                skip = None if self.source == "list" else not_a_song(np["app"], np["title"], np["dur"])
+                if skip:  # videos, voice messages: shown, but no lyrics / model requests
+                    self.mood, self.source = "neutral", "skip"
+                    log.info("music: new track, not a song (%s), no mood lookup", skip)
+                else:
+                    log.info("music: new track, mood %s (%s)", self.mood, self.source)
+                    if self.moods.needs_lookup(*track):
+                        self.jobs.put((track, np["dur"], 0))
             data = {"title": device_text(np["title"], 120) or "?", "artist": device_text(np["artist"], 60),
-                    "dur": np["dur"], "pos": np["pos"], "playing": np["playing"], "mood": self.mood}
+                    "dur": np["dur"], "pos": self._position(np), "playing": np["playing"], "mood": self.mood}
+            if data["pos"] is None:  # timeline dropped for a moment: keep what the display has
+                del data["pos"], data["dur"]
         self.data = data
         if key != self.last_key or time.time() - self.last_sent >= self.interval:
             self._send(data)
         self.last_key = key
 
+    RETRIES = 3
+
     def _worker(self):
         while True:
-            track, dur = self.jobs.get()
+            track, dur, attempt = self.jobs.get()
             if track != self.track:  # skipped already
                 continue
             try:
@@ -459,6 +520,12 @@ class MusicWatcher(threading.Thread):
             except Exception as e:  # noqa: BLE001
                 log.warning("music: mood lookup failed: %s: %s", type(e).__name__, e)
                 continue
+            if src == "pending":  # no model right now (overloaded / limit): try again later
+                if attempt < self.RETRIES:
+                    wait = max(30.0, self.moods.retry_in() + 5)
+                    log.info("music: no model right now, retry %d in %.0f s", attempt + 1, wait)
+                    threading.Timer(wait, self.jobs.put, args=((track, dur, attempt + 1),)).start()
+                src = "title"
             log.info("music: mood %s (%s)", mood, src)
             if track == self.track and self.source != "list":
                 changed = mood != self.mood
