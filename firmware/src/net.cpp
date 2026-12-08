@@ -5,12 +5,39 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
+#include <lwip/tcpip.h>
+#include <lwip/udp.h>
 
 #include "widget.h"
 
 static WiFiManager wm;
 bool portalActive = false;
 static bool mdnsStarted = false;
+static AudioBeat beat;
+static udp_pcb* beatPcb = nullptr;
+static const uint16_t BEAT_PORT = 4211;
+const AudioBeat& audioBeat() { return beat; }
+
+// Beat packets from the companion, ~12 a second. Straight from lwIP (runs in its thread): the 6
+// bytes are copied out of the network buffer, nothing is allocated. WiFiUDP::parsePacket()
+// mallocs 1.5 KB + a buffer for every packet, which fragmented the heap within hours until
+// the page only got "busy" and the board hung.
+static void onBeatPacket(void*, udp_pcb*, pbuf* p, const ip_addr_t*, u16_t) {
+  uint8_t b[6];
+  if (p->tot_len >= 6 && pbuf_copy_partial(p, b, 6, 0) == 6 && b[0] == 'D' && b[1] == 'B') {
+    uint32_t now = millis();
+    if (b[3] & 1) beat.beatMs = now;
+    beat.level = b[4];
+    beat.bass = b[5];
+    beat.updatedMs = now;
+  }
+  pbuf_free(p);
+}
+
+static void beatListen(void*) {  // in the lwIP thread
+  beatPcb = udp_new();
+  if (beatPcb && udp_bind(beatPcb, IP_ANY_TYPE, BEAT_PORT) == ERR_OK) udp_recv(beatPcb, onBeatPacket, nullptr);
+}
 static String serialBuf;
 
 // ================================================================ Wi-Fi credentials
@@ -83,6 +110,7 @@ static void resetWifiAndRestart() {
 // WiFiManager owns port 80 and our server would shadow its pages.
 static bool servicesStarted = false;  // our HTTP server owns port 80 from then on: no portal anymore
 static void startNetServices() {
+  if (!servicesStarted) tcpip_callback(beatListen, nullptr);
   servicesStarted = true;
   apiBegin();
   if (!mdnsStarted && MDNS.begin(deviceName())) {

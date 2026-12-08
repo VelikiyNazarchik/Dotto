@@ -21,6 +21,9 @@ class MusicEyesWidget : public Widget {
     e["hint"] = "Ключ Gemini, модель і свої пісні з настроями — на сторінці компаньйона: http://localhost:47864 "
                 "(відкривається лише на ПК, де він запущений).";
     param(params, "show_artist", "bool", "Виконавець")["default"] = true;
+    JsonObject b = param(params, "beat", "bool", "Реагувати на ритм");
+    b["default"] = true;
+    b["hint"] = "Компаньйон слухає звук на ПК; на Dotto йдуть лише гучність і удари.";
     JsonObject i = param(params, "interrupt", "bool", "Показати одразу, коли почався новий трек");
     i["default"] = true;
     i["hint"] = "Лише якщо віджет увімкнений і на екрані немає сповіщення.";
@@ -30,6 +33,7 @@ class MusicEyesWidget : public Widget {
     const char* c = cfg["eye_color"] | "#2ee6f0";
     eye_ = (c[0] == '#' && strlen(c) == 7) ? strtoul(c + 1, nullptr, 16) : C_ACCENT;
     showArtist_ = cfg["show_artist"] | true;
+    beat_ = cfg["beat"] | true;
     interrupt_ = cfg["interrupt"] | true;
     full_ = true;
   }
@@ -162,7 +166,7 @@ class MusicEyesWidget : public Widget {
  private:
   enum class Mood : uint8_t { Neutral, Happy, Sad, Love, Sleepy };
 
-  static constexpr uint32_t HIDE_MS = 30000, FRAME_MS = 40, CLOSE_MS = 170, OPEN_MS = 230;
+  static constexpr uint32_t HIDE_MS = 30000, FRAME_MS = 40, CLOSE_MS = 170, OPEN_MS = 230, KICK_MS = 220;
   static constexpr int EYE_Y = 88, EYE_DX = 38, EYE_W = 42, EYE_H = 54, EYE_R = 15;
   static constexpr int TITLE_X = 32, TITLE_W = 176, TITLE_Y = 152, GAP = 48;
   static constexpr int DX0 = 30, DY0 = 34, DX1 = 210;  // dirty rect of the eyes
@@ -221,17 +225,28 @@ class MusicEyesWidget : public Widget {
     float o = openness(now);
     float t = now / 1000.0f;
     uint32_t c = col(eye_);
+    // Beat from the companion: kick jumps to 1 on a beat and falls to 0 in KICK_MS. Without beat
+    // packets (old companion, paused, switched off) the eyes keep their own idle animation.
+    const AudioBeat& ab = audioBeat();
+    bool live = beat_ && playing_ && now - ab.updatedMs < 600;
+    float kick = 0, lvl = 0;
+    if (live) {
+      uint32_t e = now - ab.beatMs;
+      kick = e < KICK_MS ? 1 - (float)e / KICK_MS : 0;
+      kick *= kick;  // sharp hit, soft fall
+      lvl = ab.level / 255.0f;
+    }
     for (int side = -1; side <= 1; side += 2) {
       int cx = CX + side * EYE_DX;
       switch (shown_) {
-        case Mood::Neutral: {
-          int h = max(5, (int)(EYE_H * o));
-          int x = cx + (int)lroundf(lookX_);
-          s.fillSmoothRoundRect(x - EYE_W / 2, EYE_Y - h / 2 - YO, EYE_W, h, min(EYE_R, h / 2), c);
+        case Mood::Neutral: {  // on a beat: a little hop and stretch
+          int h = max(5, (int)(EYE_H * o * (1 + 0.12f * kick)));
+          int x = cx + (int)lroundf(lookX_), y = EYE_Y - (int)lroundf(6 * kick);
+          s.fillSmoothRoundRect(x - EYE_W / 2, y - h / 2 - YO, EYE_W, h, min(EYE_R, h / 2), c);
           break;
         }
-        case Mood::Happy: {  // ^ ^ hopping
-          float hop = fabsf(sinf(t * (float)M_PI / 0.42f)) * 6;
+        case Mood::Happy: {  // ^ ^ hopping: to the beat when there is one
+          float hop = live ? 10 * kick + 2 * lvl : fabsf(sinf(t * (float)M_PI / 0.42f)) * 6;
           float cy = EYE_Y + 8 - hop, rx = 19, ry = 17 * o + 2;
           int px = 0, py = 0;
           for (int i = 0; i <= 10; i++) {
@@ -244,7 +259,7 @@ class MusicEyesWidget : public Widget {
         }
         case Mood::Sad: {  // lower, smaller, outer corners drooping
           int w = EYE_W - 2, h = max(5, (int)(46 * o));
-          int top = EYE_Y + 8 - h / 2;
+          int top = EYE_Y + 8 - h / 2 + (int)lroundf(4 * kick);  // a slow nod on the beat
           s.fillSmoothRoundRect(cx - w / 2, top - YO, w, h, min(EYE_R, h / 2), c);
           if (h > 12) lid(s, cx, side, w, top, h);
           break;
@@ -255,7 +270,7 @@ class MusicEyesWidget : public Widget {
           int eyeX = lroundf(7 * sinf((t - 0.18f) * w));  // ...the eyes follow a bit later
           int h = max(5, (int)(EYE_H * o));
           s.fillSmoothRoundRect(cx + eyeX - EYE_W / 2, EYE_Y - h / 2 - YO, EYE_W, h, min(EYE_R, h / 2), c);
-          float pulse = 1 + 0.1f * sinf(t * 2 * (float)M_PI / 0.8f);
+          float pulse = live ? 1 + 0.22f * kick : 1 + 0.1f * sinf(t * 2 * (float)M_PI / 0.8f);  // hearts beat
           if (o > 0.3f) heart(s, cx + heartX, EYE_Y - 2, 13 * pulse * o);
           break;
         }
@@ -357,7 +372,7 @@ class MusicEyesWidget : public Widget {
   }
 
   uint32_t eye_ = C_ACCENT;
-  bool showArtist_ = true, interrupt_ = true;
+  bool showArtist_ = true, interrupt_ = true, beat_ = true;
 
   bool has_ = false, everPlayed_ = false, playing_ = false;
   char title_[128] = "", artist_[64] = "", artistShown_[72] = "";

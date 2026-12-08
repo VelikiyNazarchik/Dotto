@@ -58,6 +58,7 @@ class Settings:
             **{k: self.cfg.get(k, "") for k in EDITABLE},
             "music_moods": self.cfg.get("music_moods") or {},
             "music_enabled": self.watcher is not None,
+            "music_beat": bool(self.cfg.get("music_beat", True)),
         }
 
     def update(self, body: dict) -> dict:
@@ -68,6 +69,8 @@ class Settings:
                 if not v or len(v) > 200:
                     raise ValueError(f"{k}: порожнє або задовге значення")
                 changes[k] = v
+        if "music_beat" in body:
+            changes["music_beat"] = bool(body["music_beat"])
         if body.get("gemini_key_clear"):
             changes["gemini_api_key"] = ""
         elif body.get("gemini_api_key"):

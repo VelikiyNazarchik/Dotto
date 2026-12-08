@@ -139,3 +139,12 @@ extern bool portalActive;  // WiFiManager setup portal is open
 void netSetup();           // connect saved Wi-Fi or open the portal
 void netLoop();            // serial, BOOT button, HTTP, portal, reconnect
 void pollSerial();
+
+// Beat from the companion (UDP port 4211, "DB" seq flags level bass): what the speakers play,
+// ~12 times a second (at once on a beat) while a song is on. The music widget makes the eyes move with it.
+struct AudioBeat {
+  uint8_t level = 0, bass = 0;  // 0..255, relative to the recent loudest
+  uint32_t beatMs = 0;          // millis() of the last beat
+  uint32_t updatedMs = 0;       // millis() of the last packet (stale after ~0.5 s: no music)
+};
+const AudioBeat& audioBeat();

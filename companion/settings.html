@@ -91,6 +91,16 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-bottom:10p
 </section>
 
 <section class="panel">
+  <h2>Ритм</h2>
+  <label class="row" style="cursor:pointer">
+    <input type="checkbox" id="beat" style="width:18px;height:18px;accent-color:var(--acc)">
+    <span>Очі рухаються в ритм музики</span>
+  </label>
+  <p class="hint" style="margin:8px 0 0">Компаньйон слухає звук, що йде в колонки, лише на цьому ПК, і шле на Dotto тільки гучність і удари.
+    Вимкнено — звук не слухається взагалі. Діє одразу.</p>
+</section>
+
+<section class="panel">
   <h2>Свої пісні</h2>
   <p class="hint" style="margin:0 0 12px">Завжди важливіше за модель. «Виконавець — Назва» для пісні або лише «Виконавець» для всіх його пісень.</p>
   <table><tbody id="list"></tbody></table>
@@ -140,6 +150,7 @@ function showSettings(c) {
   $("key").placeholder = c.gemini_key_set ? `ключ задано (${c.gemini_key_hint}); вставте новий, щоб замінити` : "вставте ключ";
   $("keyClear").hidden = !c.gemini_key_set;
   $("gm").value = c.gemini_model; $("om").value = c.ollama_model; $("ou").value = c.ollama_url;
+  $("beat").checked = c.music_beat;
   const tb = $("list"); tb.textContent = "";
   for (const [name, mood] of Object.entries(c.music_moods)) addRow(name, mood);
 }
@@ -162,6 +173,7 @@ $("saveModel").onclick = () => {
   save(body, "Збережено, вже діє");
 };
 $("keyClear").onclick = () => { if (confirm("Видалити ключ Gemini з config.json?")) save({gemini_key_clear: true}, "Ключ видалено"); };
+$("beat").onchange = () => save({music_beat: $("beat").checked}, $("beat").checked ? "Ритм увімкнено" : "Ритм вимкнено");
 $("add").onclick = () => addRow().querySelector("input").focus();
 $("saveList").onclick = () => {
   const moods = {};

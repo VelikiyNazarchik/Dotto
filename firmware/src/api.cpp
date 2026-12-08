@@ -55,11 +55,23 @@ static void refreshStatus() {
   d["free_heap"] = ESP.getFreeHeap();
   d["max_block"] = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
   d["min_free_heap"] = ESP.getMinFreeHeap();
+  static const char* const RESET[] = {"unknown", "power-on", "external", "restart", "panic", "interrupt wdt",
+                                      "task wdt", "wdt", "deep sleep", "brownout", "sdio", "usb", "jtag",
+                                      "efuse", "power glitch", "cpu lockup"};
+  int rr = (int)esp_reset_reason();  // why the board last started: "restart" = our heap watchdog / OTA etc.
+  d["reset_reason"] = rr >= 0 && rr < (int)(sizeof RESET / sizeof *RESET) ? RESET[rr] : "other";
   // stack headroom (bytes never used) of loop() and of the AsyncTCP task, for sizing them
   d["loop_stack_free"] = uxTaskGetStackHighWaterMark(nullptr);
   static TaskHandle_t tcpTask = xTaskGetHandle("async_tcp");
   if (!tcpTask) tcpTask = xTaskGetHandle("async_tcp");
   if (tcpTask) d["tcp_stack_free"] = uxTaskGetStackHighWaterMark(tcpTask);
+  const AudioBeat& ab = audioBeat();  // beat packets from the companion: is music coming in?
+  if (ab.updatedMs) {
+    JsonObject bt = d["beat"].to<JsonObject>();
+    bt["level"] = ab.level;
+    bt["packet_ago_ms"] = millis() - ab.updatedMs;
+    if (ab.beatMs) bt["beat_ago_ms"] = millis() - ab.beatMs;
+  }
   if (fsMounted()) {
     d["fs_used"] = LittleFS.usedBytes();
     d["fs_total"] = LittleFS.totalBytes();
@@ -175,7 +187,7 @@ static uint32_t slotAt[FILE_SLOTS], slotGen[FILE_SLOTS];  // AsyncTCP task only
 static void busy(AsyncWebServerRequest* r, bool page) {
   AsyncWebServerResponse* res =
       page ? r->beginResponse(503, "text/html; charset=utf-8",
-                              "<meta http-equiv=refresh content=1><body style='background:#070a0e;color:#93a1ae;"
+                              "<meta http-equiv=refresh content=3><body style='background:#070a0e;color:#93a1ae;"
                               "font-family:sans-serif'>Пристрій зайнятий, оновлюю…")
            : r->beginResponse(503, "application/json", "{\"ok\":false,\"error\":\"busy, retry\"}");
   res->addHeader("Retry-After", "1");

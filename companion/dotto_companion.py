@@ -48,6 +48,7 @@ DEFAULT_CONFIG = {
     "ollama_url": "http://localhost:11434",
     "music_moods": {},            # your own: {"Artist — Title": "sad", "Artist": "happy"}
     "settings_port": 47864,       # settings page http://localhost:47864 (this PC only)
+    "music_beat": True,           # eyes react to the beat: speaker audio analysed here, levels via UDP
 }
 
 # Values below were taken from the Claude Code 2.1.x binary on this machine (see README).
@@ -264,7 +265,12 @@ def _codex_window(w: dict, ev_ts: float):
 class Device:
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        self.cached_ip: str | None = None
+        # start from the last address that worked: when the router hands out a new IP and mDNS
+        # is flaky, the old one is tried first and mDNS finds the new one
+        try:
+            self.cached_ip: str | None = json.loads((APP_DIR / "device.json").read_text(encoding="utf-8")).get("ip")
+        except (OSError, ValueError):
+            self.cached_ip = None
 
     def send(self, payload: dict) -> str:
         """Each provider goes to its widget: POST /api/data/<name lowercased>.
@@ -283,6 +289,13 @@ class Device:
         if self._send_serial(json.dumps(payload, separators=(",", ":"))):
             return "serial"
         raise RuntimeError("device unreachable (mDNS, fallback IP and USB Serial all failed)")
+
+    def current_ip(self) -> str | None:
+        """Device IP for the UDP beat packets (the last one that worked, else resolve)."""
+        if self.cached_ip:
+            return self.cached_ip
+        targets = self._http_targets()
+        return targets[0] if targets else None
 
     def post_widget(self, widget: str, data: dict):
         """POST /api/data/<widget> over HTTP only (no serial: called every few seconds)."""
@@ -478,6 +491,13 @@ def main():
             watcher.start()
         except ImportError as e:
             log.warning("music: disabled, winrt packages missing (%s); run install.ps1 again", e)
+    if watcher:  # always started; "music_beat" (settings page) switches it on and off live
+        try:
+            from sources.beat import BeatWatcher
+            BeatWatcher(dev.current_ip, lambda: bool(cfg.get("music_beat", True)) and bool(watcher.data.get("playing"))
+                        and watcher.source != "skip", cfg).start()
+        except ImportError as e:
+            log.warning("beat: disabled, soundcard/numpy missing (%s); run install.ps1 again", e)
     from settings_server import Settings, serve
     serve(Settings(cfg, CONFIG_PATH, watcher, int(cfg.get("settings_port", 47864))))
     while True:
