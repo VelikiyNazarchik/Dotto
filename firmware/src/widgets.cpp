@@ -2,6 +2,7 @@
 // one line to WIDGETS. It then appears in the playlist, the API and the configurator.
 #pragma GCC optimize("O2")
 #include "widget.h"
+#include "widgets/air_alert.h"
 #include "widgets/clock.h"
 #include "widgets/limits.h"
 #include "widgets/music_eyes.h"
@@ -11,6 +12,7 @@ Widget* const WIDGETS[] = {
     new LimitsWidget("codex", "Ліміти Codex", "CODEX"),
     new ClockWidget(),
     new MusicEyesWidget(),
+    new AirAlertWidget(),
 };
 const int WIDGET_COUNT = sizeof(WIDGETS) / sizeof(WIDGETS[0]);
 

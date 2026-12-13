@@ -101,6 +101,27 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-bottom:10p
 </section>
 
 <section class="panel">
+  <h2>Повітряна тривога</h2>
+  <p class="hint" style="margin:0 0 14px">Для віджета «Повітряна тривога» (область обирається на сторінці Dotto).
+    Без токена дані з ubilling.net.ua: лише «є тривога / немає». З токеном alerts.in.ua видно червоний чи жовтий рівень,
+    що летить (балістика, дрони, КАБи…) і тривоги в окремих районах.</p>
+  <div class="field">
+    <label for="atok">Токен alerts.in.ua</label>
+    <div class="row">
+      <input class="in" id="atok" type="password" autocomplete="off" spellcheck="false" placeholder="вставте токен">
+      <button class="btn small danger" id="atokClear" type="button" hidden>Видалити токен</button>
+    </div>
+    <div class="hint">Безкоштовно: заповніть форму на <a href="https://alerts.in.ua/api-request" target="_blank" rel="noopener">alerts.in.ua/api-request</a>,
+      токен надішлють. Зберігається лише в companion\config.json, на Dotto не передається.</div>
+  </div>
+  <div class="row">
+    <button class="btn primary" id="saveTok" type="button">Зберегти</button>
+    <button class="btn" id="testTok" type="button">Перевірити</button>
+  </div>
+  <div class="result" id="tokResult"></div>
+</section>
+
+<section class="panel">
   <h2>Свої пісні</h2>
   <p class="hint" style="margin:0 0 12px">Завжди важливіше за модель. «Виконавець — Назва» для пісні або лише «Виконавець» для всіх його пісень.</p>
   <table><tbody id="list"></tbody></table>
@@ -151,6 +172,9 @@ function showSettings(c) {
   $("keyClear").hidden = !c.gemini_key_set;
   $("gm").value = c.gemini_model; $("om").value = c.ollama_model; $("ou").value = c.ollama_url;
   $("beat").checked = c.music_beat;
+  $("atok").value = "";
+  $("atok").placeholder = c.alerts_token_set ? `токен задано (${c.alerts_token_hint}); вставте новий, щоб замінити` : "вставте токен";
+  $("atokClear").hidden = !c.alerts_token_set;
   const tb = $("list"); tb.textContent = "";
   for (const [name, mood] of Object.entries(c.music_moods)) addRow(name, mood);
 }
@@ -174,6 +198,20 @@ $("saveModel").onclick = () => {
 };
 $("keyClear").onclick = () => { if (confirm("Видалити ключ Gemini з config.json?")) save({gemini_key_clear: true}, "Ключ видалено"); };
 $("beat").onchange = () => save({music_beat: $("beat").checked}, $("beat").checked ? "Ритм увімкнено" : "Ритм вимкнено");
+$("saveTok").onclick = () => {
+  const t = $("atok").value.trim();
+  if (!t) return toast("Вставте токен", true);
+  save({alerts_token: t}, "Токен збережено, вже діє");
+};
+$("atokClear").onclick = () => { if (confirm("Видалити токен alerts.in.ua з config.json?")) save({alerts_token_clear: true}, "Токен видалено"); };
+$("testTok").onclick = async () => {
+  const b = $("testTok"); b.disabled = true; b.textContent = "Перевіряю…";
+  try {
+    const r = await api("/api/test-alerts", {});
+    $("tokResult").replaceChildren(el("div", {className: r.alerts.startsWith("працює") ? "ok" : "bad"}, `alerts.in.ua: ${r.alerts}`));
+  } catch (e) { toast("Помилка: " + e.message, true); }
+  b.disabled = false; b.textContent = "Перевірити";
+};
 $("add").onclick = () => addRow().querySelector("input").focus();
 $("saveList").onclick = () => {
   const moods = {};

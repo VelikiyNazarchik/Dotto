@@ -1,6 +1,7 @@
 """Dotto companion: collects Claude Code / Codex usage limits and pushes them
 to the ESP32 display every 60 s (HTTP to dotto.local, fallback IP, or USB Serial).
-Also sends what is playing (Windows media controls) to the music_eyes widget, see sources/music.py.
+Also sends what is playing (Windows media controls) to the music_eyes widget, see sources/music.py,
+and air raid alerts for the region chosen in the air_alert widget, see sources/alerts.py.
 
 Only percentages and seconds-until-reset ever leave this PC for the device.
 OAuth tokens are read locally, used only against Anthropic's own API, and never logged.
@@ -9,6 +10,8 @@ OAuth tokens are read locally, used only against Anthropic's own API, and never 
     python  dotto_companion.py --once     # one cycle, print the payload
     python  dotto_companion.py --dry-run  # collect + print, do not send
     python  dotto_companion.py --music    # print what is playing + its mood, do not send
+    python  dotto_companion.py --alerts 31  # print the alert data for a region (uid), do not send
+    python  dotto_companion.py --alerts-demo  # show every alert state on the device, then the real one
 """
 from __future__ import annotations
 
@@ -49,6 +52,8 @@ DEFAULT_CONFIG = {
     "music_moods": {},            # your own: {"Artist — Title": "sad", "Artist": "happy"}
     "settings_port": 47864,       # settings page http://localhost:47864 (this PC only)
     "music_beat": True,           # eyes react to the beat: speaker audio analysed here, levels via UDP
+    "enable_alerts": True,        # air raid alerts -> air_alert widget (only while it is switched on)
+    "alerts_token": "",           # alerts.in.ua token (alerts.in.ua/api-request): red/yellow level, threats
 }
 
 # Values below were taken from the Claude Code 2.1.x binary on this machine (see README).
@@ -311,6 +316,23 @@ class Device:
                     self.cached_ip = None
         raise RuntimeError(f"device unreachable ({err})")
 
+    def get_json(self, path: str):
+        """GET a JSON API path of the device over HTTP."""
+        err = None
+        for target in self._http_targets():
+            try:
+                with urllib.request.urlopen(f"http://{target}{path}", timeout=6) as r:
+                    data = json.loads(r.read().decode("utf-8"))
+                self._remember(target)
+                return data
+            except urllib.error.HTTPError:
+                raise  # the device answered
+            except Exception as e:  # noqa: BLE001
+                err = e
+                if target == self.cached_ip:
+                    self.cached_ip = None
+        raise RuntimeError(f"device unreachable ({err})")
+
     def _remember(self, ip: str):
         """Last working device IP for the Claude Code hook (dotto_hook.py): it then skips the
         slow mDNS lookup. Written only when it changes."""
@@ -440,13 +462,41 @@ def main():
     ap.add_argument("--music", action="store_true", help="print what is playing and its mood, do not send")
     ap.add_argument("--music-stats", action="store_true", help="where the cached track moods came from")
     ap.add_argument("--settings", action="store_true", help="open the settings page in the browser")
+    ap.add_argument("--alerts", metavar="UID", nargs="?", const="31",
+                    help="print the air raid alert data for a region (alerts.in.ua uid, 31 = Kyiv), do not send")
+    ap.add_argument("--alerts-demo", action="store_true", help="show each air raid alert state on the device for a few seconds")
     args = ap.parse_args()
-    setup_logging(console=args.once or args.dry_run or args.music or args.music_stats)
+    setup_logging(console=args.once or args.dry_run or args.music or args.music_stats or bool(args.alerts)
+                  or args.alerts_demo)
     cfg = load_config()
 
     if args.settings:
         import webbrowser
         webbrowser.open(f"http://localhost:{int(cfg.get('settings_port', 47864))}")
+        return
+
+    if args.alerts_demo:
+        from sources.alerts import DEMO, AlertsClient
+        dev = Device(cfg)
+        region = next((str((e.get("cfg") or {}).get("region") or "31") for e in dev.get_json("/api/config")["playlist"]
+                       if e.get("id") == "air_alert"), "31")
+        for label, d in DEMO:
+            print(label)
+            dev.post_widget("air_alert", {"region": region, **d})
+            for target in dev._http_targets()[:1]:
+                Device._post(target, "/api/show/air_alert", {})
+            time.sleep(7)
+        real = AlertsClient(cfg).fetch(region)
+        if real:
+            dev.post_widget("air_alert", real)
+            print("зараз насправді:", real["state"])
+        return
+
+    if args.alerts:
+        from sources.alerts import AlertsClient
+        c = AlertsClient(cfg)
+        print(json.dumps(c.fetch(args.alerts), ensure_ascii=False, indent=2))
+        print("source:", c.source)
         return
 
     if args.music or args.music_stats:
@@ -498,6 +548,9 @@ def main():
                         and watcher.source != "skip", cfg).start()
         except ImportError as e:
             log.warning("beat: disabled, soundcard/numpy missing (%s); run install.ps1 again", e)
+    if cfg.get("enable_alerts", True):
+        from sources.alerts import AlertsWatcher
+        AlertsWatcher(dev, cfg).start()
     from settings_server import Settings, serve
     serve(Settings(cfg, CONFIG_PATH, watcher, int(cfg.get("settings_port", 47864))))
     while True:

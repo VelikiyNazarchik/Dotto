@@ -1,7 +1,8 @@
 """Companion settings page: http://localhost:47864 (this PC only).
 
-Secrets stay on the PC: the Gemini key is written to companion/config.json and never sent back
-to the browser (only its last 4 characters) and never to the Dotto device. Changes apply to the
+Secrets stay on the PC: the Gemini key and the alerts.in.ua token are written to
+companion/config.json and never sent back to the browser (only their last 4 characters) and never
+to the Dotto device. Changes apply to the
 running companion right away.
 
 Only reachable from this computer: the server listens on 127.0.0.1, accepts only Host
@@ -50,11 +51,18 @@ class Settings:
     def finder(self):
         return self.watcher.moods if self.watcher else None
 
+    @staticmethod
+    def _hint(secret: str) -> str:
+        return f"…{secret[-4:]}" if len(secret) >= 8 else ("задано" if secret else "")
+
     def public(self) -> dict:
         key = (self.cfg.get("gemini_api_key") or "").strip()
+        token = (self.cfg.get("alerts_token") or "").strip()
         return {
             "gemini_key_set": bool(key),
-            "gemini_key_hint": f"…{key[-4:]}" if len(key) >= 8 else ("задано" if key else ""),
+            "gemini_key_hint": self._hint(key),
+            "alerts_token_set": bool(token),
+            "alerts_token_hint": self._hint(token),
             **{k: self.cfg.get(k, "") for k in EDITABLE},
             "music_moods": self.cfg.get("music_moods") or {},
             "music_enabled": self.watcher is not None,
@@ -78,6 +86,13 @@ class Settings:
             if len(key) < 20 or len(key) > 200 or any(c.isspace() for c in key):
                 raise ValueError("ключ Gemini виглядає неправильно")
             changes["gemini_api_key"] = key
+        if body.get("alerts_token_clear"):
+            changes["alerts_token"] = ""
+        elif body.get("alerts_token"):
+            token = str(body["alerts_token"]).strip()
+            if len(token) < 10 or len(token) > 200 or any(c.isspace() for c in token):
+                raise ValueError("токен alerts.in.ua виглядає неправильно")
+            changes["alerts_token"] = token
         if "music_moods" in body:
             moods = body["music_moods"]
             if not isinstance(moods, dict) or len(moods) > 2000:
@@ -198,6 +213,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, s.update(body))
             if self.path == "/api/test":
                 return self._send(200, s.test())
+            if self.path == "/api/test-alerts":
+                from sources.alerts import check_token
+                token = (s.cfg.get("alerts_token") or "").strip()
+                return self._send(200, {"alerts": check_token(token) if token else "токен не задано"})
             if self.path == "/api/now-mood":
                 return self._send(200, s.set_now_mood(body.get("mood", ""), body.get("scope", "track")))
             self._send(404, {"error": "not found"})

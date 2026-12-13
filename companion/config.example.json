@@ -11,5 +11,8 @@
   "gemini_model": "gemini-flash-lite-latest",
   "ollama_model": "gemma3:4b",
   "ollama_url": "http://localhost:11434",
-  "music_moods": {}
+  "music_moods": {},
+  "music_beat": true,
+  "enable_alerts": true,
+  "alerts_token": ""
 }

@@ -302,6 +302,8 @@ void schedulerLoop() {
       holdSlot = -1;
       slot = nextUsable(curSlot < 0 ? -1 : curSlot);
       target = slot >= 0 ? playlist[slot].w : &waitingScreen;
+    } else if (now - shownAt >= playlist[curSlot].durMs && cur->hold()) {
+      shownAt = now;  // the widget asks to stay (checked again after another full duration)
     } else if (now - shownAt >= playlist[curSlot].durMs) {
       holdSlot = -1;
       slot = nextUsable(curSlot);

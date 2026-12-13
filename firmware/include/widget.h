@@ -27,6 +27,8 @@ class Widget {
   }
   // false = nothing to show yet; the scheduler skips the widget.
   virtual bool visible() const { return true; }
+  // true = stay on screen past its playlist time (e.g. while an air raid alert goes on).
+  virtual bool hold() const { return false; }
   // Called when the widget becomes the current screen (before its fade-in).
   virtual void onShow(uint32_t now) {}
   // Advance animations/clocks. Return true when the screen must be redrawn.

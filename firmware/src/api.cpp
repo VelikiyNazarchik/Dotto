@@ -2,7 +2,7 @@
 //
 // Threading: request handlers run in the AsyncTCP task, not in loop(). They never touch
 // widgets, the scheduler or the config. They only
-//   - read data that is immutable after apiBegin() (widget list + schemas, registry ids),
+//   - read data that is immutable after apiBegin() (widget list + schemas in /widgets.json, registry ids),
 //   - copy the status snapshot under a mutex (loop() refreshes it once per second),
 //   - serve files from LittleFS (the config is replaced atomically by rename),
 //   - push a Cmd into a FreeRTOS queue; loop() drains it at the start of each pass (apiLoop).
@@ -40,7 +40,11 @@ static QueueHandle_t cmdQueue;
 // ================================================================ status snapshot
 static SemaphoreHandle_t statusLock;
 static char statusJson[768] = "{}";
-static String widgetsJson;  // built once in apiBegin(), read-only afterwards
+// Widget schemas: built once in apiBegin() into /widgets.json on LittleFS (~5 KB that would
+// otherwise sit in the heap for good). widgetsJson is only used if the file system is missing.
+static const char* WIDGETS_PATH = "/widgets.json";
+static bool widgetsInFs = false;
+static String widgetsJson;
 
 static void refreshStatus() {
   JsonDocument d;
@@ -83,6 +87,15 @@ static void refreshStatus() {
   xSemaphoreGive(statusLock);
 }
 
+static bool sameFile(const char* a, const char* b) {
+  File fa = LittleFS.open(a, "r"), fb2 = LittleFS.open(b, "r");
+  if (!fa || !fb2 || fa.size() != fb2.size()) return false;
+  uint8_t x[64], y[64];
+  for (size_t n; (n = fa.read(x, sizeof x)) > 0;)
+    if (fb2.read(y, n) != n || memcmp(x, y, n) != 0) return false;
+  return true;
+}
+
 static void buildWidgetsJson() {
   JsonDocument d;
   JsonArray arr = d["widgets"].to<JsonArray>();
@@ -105,7 +118,17 @@ static void buildWidgetsJson() {
   t["default"] = 8, t["min"] = 3, t["max"] = 60, t["step"] = 1, t["group"] = "Події";
   t["hint"] = "Які події показувати — у налаштуваннях віджетів лімітів. "
               "Кнопка BOOT на платі (коротке натискання) прибирає подію раніше.";
-  serializeJson(d, widgetsJson);
+  if (fsMounted()) {  // written only when it differs (new firmware), compared on the fly
+    File f = LittleFS.open("/widgets.tmp", "w");
+    if (f) {
+      serializeJson(d, f);
+      f.close();
+      widgetsInFs = sameFile("/widgets.tmp", WIDGETS_PATH) ? LittleFS.remove("/widgets.tmp")
+                                                           : LittleFS.rename("/widgets.tmp", WIDGETS_PATH);
+      widgetsInFs = widgetsInFs && LittleFS.exists(WIDGETS_PATH);
+    }
+  }
+  if (!widgetsInFs) serializeJson(d, widgetsJson);
 }
 
 // ================================================================ helpers
@@ -235,7 +258,8 @@ void apiBegin() {
 
   server.on("/api/widgets", HTTP_GET,
             [](AsyncWebServerRequest* r) {
-              // straight from the string, no 3 KB copy per request (heap is tight; widgetsJson never changes)
+              if (widgetsInFs) return r->send(LittleFS, WIDGETS_PATH, "application/json");
+              // straight from the string, no copy per request (heap is tight; widgetsJson never changes)
               r->send(200, "application/json", (const uint8_t*)widgetsJson.c_str(), widgetsJson.length());
             });
 
