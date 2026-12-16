@@ -10,8 +10,10 @@ Sources:
   - ubilling.net.ua/aerialalerts without a token: oblast alert yes / no only.
 Every 20 s (alerts.in.ua allows 8-10 requests a minute per IP; If-Modified-Since keeps it cheap).
 
-To the device: {"region","state","level","since_sec","threat","areas","oblasts","levels"}, see
+To the device: {"region","state","level","since_sec","threat","areas","oblasts","levels","raions"}, see
 firmware/src/widgets/air_alert.h. Sent when something changes and every minute anyway.
+"raions": one mark per district of the region, in the order of raions.json (tools/make_oblasts.py):
+  R / Y  the whole district, red / yellow    r / y  only a community or town in it    .  quiet
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 
 log = logging.getLogger("dotto")
 
@@ -93,6 +96,58 @@ DEMO = [
 ]
 
 
+# alerts.in.ua: location_oblast_uid of district / community alerts holds the district's own uid,
+# not the oblast's, so alerts are matched to regions by the oblast title
+TITLES = {title: uid for uid, (title, _) in REGIONS.items()}
+
+
+def _region_of(a: dict) -> str | None:
+    return TITLES.get(a.get("location_oblast")) or TITLES.get(a.get("location_title"))
+
+
+_DISTRICTS: dict | None = None
+_MARK_RANK = ".yrYR"  # a whole district beats a community in it, red beats yellow
+
+
+def _norm(name: str | None) -> str:
+    n = (name or "").replace(" район", "").strip().lower()
+    return n.replace("ʼ", "").replace("’", "").replace("'", "").replace("`", "")
+
+
+def _district_marks(region: str, alerts: list) -> str:
+    global _DISTRICTS
+    if _DISTRICTS is None:
+        try:
+            _DISTRICTS = json.loads(Path(__file__).with_name("raions.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.warning("alerts: raions.json unreadable (%s); districts won't light up", e)
+            _DISTRICTS = {}
+    info = _DISTRICTS.get(region)
+    if not info:
+        return ""
+    index = {_norm(n): i for i, n in enumerate(info["raions"])}
+    towns = {_norm(k): v for k, v in info["towns"].items()}
+    marks = ["."] * len(info["raions"])
+    for a in alerts:
+        whole = a.get("location_type") == "raion"
+        if whole:
+            name = a.get("location_title")
+        else:  # community: its district is given; a city alert has none, look the town up
+            town = (a.get("location_title") or "").removeprefix("м. ")
+            name = a.get("location_raion") or towns.get(_norm(town))
+        i = index.get(_norm(name))
+        if i is None:
+            log.debug("alerts: no district for %r in region %s", a.get("location_title"), region)
+            continue
+        m = "R" if (a.get("alert_level") or "red") == "red" else "Y"
+        m = m if whole else m.lower()
+        if _MARK_RANK.index(m) > _MARK_RANK.index(marks[i]):
+            marks[i] = m
+    if alerts and all(m == "." for m in marks):  # none matched: "unknown" (dim map), not "all quiet"
+        return ""
+    return "".join(marks)
+
+
 class TokenRejected(Exception):
     pass
 
@@ -129,9 +184,13 @@ def _short_area(a: dict) -> str:
     return t
 
 
-def _threats(alerts: list) -> str:
+def _threats(alerts: list, level: str) -> str:
+    """Named threats; often the source lists none. Yellow is by definition the drone level, so
+    then "Дрони"; red without details stays just the level (missiles, aviation, bombs...)."""
     found = {t.get("threat_type") for a in alerts for t in (a.get("threats") or [])}
     names = [name for key, name in THREATS if key in found]
+    if not names and level == "yellow":
+        names = ["Дрони"]
     return ", ".join(names[:2])
 
 
@@ -195,24 +254,31 @@ class AlertsClient:
             self.last_modified = h.get("Last-Modified")
         alerts, now = self.cache, time.time()
 
-        oblasts = {str(a.get("location_oblast_uid")) for a in alerts
-                   if str(a.get("location_oblast_uid")) in REGIONS
-                   and now - (_ts(a.get("started_at")) or now) < STANDING_SEC}
-        mine = [a for a in alerts if str(a.get("location_oblast_uid")) == region or str(a.get("location_uid")) == region]
-        full = [a for a in mine if str(a.get("location_uid")) == region]
+        oblasts = {_region_of(a) for a in alerts
+                   if _region_of(a) and now - (_ts(a.get("started_at")) or now) < STANDING_SEC}
+        title = REGIONS[region][0]
+        mine = [a for a in alerts if _region_of(a) == region]
+        full = [a for a in mine if a.get("location_title") == title]  # the whole oblast / city
         part = [a for a in mine if a not in full]
-        out = {"oblasts": len(oblasts), "levels": True, "threat": "", "areas": "", "since_sec": -1}
+        out = {"oblasts": len(oblasts), "levels": True, "threat": "", "areas": "", "since_sec": -1, "raions": ""}
         if full:
             a = full[0]
-            out.update(state="full", level=a.get("alert_level") or "red", threat=_threats(full))
+            level = a.get("alert_level") or "red"
+            out.update(state="full", level=level, threat=_threats(full, level))
+            n = len(_district_marks(region, []))
+            out["raions"] = ("R" if level == "red" else "Y") * n
             started = _ts(a.get("started_at"))
         elif part:
             red = any((a.get("alert_level") or "red") == "red" for a in part)
-            part.sort(key=lambda a: (a.get("alert_level") or "red") != "red")  # red districts first
+            # red districts first, then the newest (long-standing frontline ones last)
+            part.sort(key=lambda a: ((a.get("alert_level") or "red") != "red", -(_ts(a.get("started_at")) or 0)))
             names = list(dict.fromkeys(_short_area(a) for a in part if _short_area(a)))
-            out.update(state="partial", level="red" if red else "yellow", threat=_threats(part),
-                       areas=_fit_utf8(", ".join(names), 150))
-            started = min((_ts(a.get("started_at")) or now) for a in part)
+            out.update(state="partial", level="red" if red else "yellow", threat=_threats(part, "red" if red else "yellow"),
+                       areas=_fit_utf8(", ".join(names), 150), raions=_district_marks(region, part))
+            # frontline communities can be under alert for months: the time is of the current wave
+            starts = [_ts(a.get("started_at")) or now for a in part]
+            fresh = [t for t in starts if now - t < STANDING_SEC]
+            started = min(fresh or starts)
         else:
             out.update(state="none", level="")
             started = self._last_end(region)
@@ -231,7 +297,7 @@ class AlertsClient:
         try:
             _, body, _ = _get(HISTORY_URL.format(uid=region), {"Authorization": f"Bearer {self.token}"})
             ends = [_ts(a.get("finished_at")) for a in json.loads(body.decode("utf-8")).get("alerts", [])
-                    if a.get("alert_type") == "air_raid" and str(a.get("location_uid")) == region]
+                    if a.get("alert_type") == "air_raid" and a.get("location_title") == REGIONS[region][0]]
             ends = [e for e in ends if e]
             if ends:
                 self.ended[region] = max(ends)
@@ -247,7 +313,9 @@ class AlertsClient:
             return None  # not in this source: the device shows "no data" rather than a wrong "quiet"
         _, body, _ = _get(UBILLING_URL)
         d = json.loads(body.decode("utf-8"))
-        states, cached = d.get("states", {}), d.get("cachedat", "")
+        if not isinstance(d, dict) or not isinstance(d.get("states"), dict):
+            raise ValueError("ubilling: unexpected answer")
+        states, cached = d["states"], d.get("cachedat", "")
 
         def ago(s):  # both times are Kyiv local time from the same server: the difference is right
             try:
@@ -272,8 +340,8 @@ def check_token(token: str) -> str:
     """For the settings page test button."""
     try:
         status, body, _ = _get(ALERTS_URL, {"Authorization": f"Bearer {token}"})
-        n = len({str(a.get("location_oblast_uid")) for a in json.loads(body.decode("utf-8")).get("alerts", [])
-                 if a.get("alert_type") == "air_raid" and str(a.get("location_oblast_uid")) in REGIONS})
+        n = len({_region_of(a) for a in json.loads(body.decode("utf-8")).get("alerts", [])
+                 if a.get("alert_type") == "air_raid" and _region_of(a)})
         return f"працює (тривога зараз у {n} регіонах, разом з окупованими)"
     except TokenRejected as e:
         return f"не працює: токен не прийнято ({e})"

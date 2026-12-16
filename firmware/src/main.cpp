@@ -7,6 +7,9 @@
 uint32_t bootFreeHeap = 0, bootLargestBlock = 0;
 
 void setup() {
+  // USB RX buffer stays at the default 256 B: a bigger one (allocated before the frame buffer)
+  // cost ~5 KB of usable heap and the web page went "busy". Lines over ~250 B may lose their tail
+  // while a frame is drawn: send long serial commands in small chunks (the companion's are shorter).
   Serial.begin(115200);
   initDisplay();
   configBegin();

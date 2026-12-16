@@ -161,13 +161,25 @@ static void handleSerialLine(String& line) {
     bool ok = connectSaved(20000);
     Serial.printf("WIFI_RETRY %s ip=%s\n", ok ? "ok" : "fail", WiFi.localIP().toString().c_str());
     if (ok) startNetServices();
+  } else if (line.equalsIgnoreCase("SHOT")) {  // screenshot for testing: raw RGB565 (big-endian) frame buffer
+    if (!spr16 || !fb) {
+      Serial.println("ERR no 16-bit frame buffer");
+    } else {
+      const size_t n = 240 * SPR_H * 2;
+      Serial.printf("SHOT 240 %d %d %u\n", SPR_H, YO, (unsigned)n);
+      Serial.flush();
+      const uint8_t* p = (const uint8_t*)fb;
+      for (size_t i = 0; i < n; i += 512) Serial.write(p + i, min((size_t)512, n - i));
+      Serial.flush();
+      Serial.println("\nEND");
+    }
   } else if (line.equalsIgnoreCase("SCAN")) {
     int n = WiFi.scanNetworks();
     for (int i = 0; i < n; i++)
       Serial.printf("SCAN '%s' rssi=%d ch=%d\n", WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i), (int)WiFi.channel(i));
     WiFi.scanDelete();
   } else {
-    Serial.println("ERR unknown command (JSON, DATA <id> <json>, SHOW <id>, EVENT <json>, STATUS, PERF, SCAN, RESET_WIFI)");
+    Serial.println("ERR unknown command (JSON, DATA <id> <json>, SHOW <id>, EVENT <json>, STATUS, PERF, SCAN, SHOT, RESET_WIFI)");
   }
 }
 

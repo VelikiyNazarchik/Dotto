@@ -4,8 +4,11 @@
 // The companion fetches it (alerts.in.ua with a token from its settings page; without one
 // ubilling.net.ua: alert / no alert only, no level) and reads the region from this widget's settings.
 // Data: {"region":"31","state":"full"|"partial"|"none","level":"red"|"yellow"|"",
-//        "since_sec":1234,"threat":"Дрони","areas":"Бучанський, Броварський","oblasts":12,"levels":true}
+//        "since_sec":1234,"threat":"Дрони","areas":"Бучанський, Броварський","oblasts":12,"levels":true,
+//        "raions":"YY..r"}
 //   since_sec: alert: since it started; none: since the last all-clear (-1 = unknown)
+//   raions: one mark per district, in the order of oblasts_gen.h: R / Y the whole district red /
+//           yellow, r / y only a community or town in it, . quiet. The map lights them up.
 #pragma once
 #include "oblasts_gen.h"
 #include "widget.h"
@@ -76,6 +79,7 @@ class AirAlertWidget : public Widget {
     sinceAt_ = millis();
     strlcpy(threat_, d["threat"] | "", sizeof threat_);
     strlcpy(areas_, d["areas"] | "", sizeof areas_);
+    strlcpy(raions_, d["raions"] | "", sizeof raions_);
     oblasts_ = d["oblasts"] | -1;
     updatedMs_ = millis();
     has_ = true;
@@ -213,8 +217,8 @@ class AirAlertWidget : public Widget {
   static constexpr uint32_t STALE_MS = 3UL * 60 * 1000;   // the companion sends at least every minute
   static constexpr uint32_t HIDE_MS = 15UL * 60 * 1000;   // nothing for this long: hidden
   static constexpr uint32_t FRAME_MS = 50;
-  static constexpr int IY = 97;      // region silhouette center (screen y); it fits BOX_W x BOX_H
-  static constexpr int BOX_W = 84, BOX_H = 62;
+  static constexpr int IY = 97;      // region map center (screen y); it fits BOX_W x BOX_H
+  static constexpr int BOX_W = 100, BOX_H = 70;  // = tools/make_oblasts.py
   static constexpr int LINE_W = 172; // text width that fits the circle at y=168
 
   bool stale() const { return millis() - updatedMs_ > STALE_MS; }
@@ -233,35 +237,50 @@ class AirAlertWidget : public Widget {
     return level_ == YELLOW ? C_YELLOW : C_RED;
   }
 
-  // The region's silhouette: dim green when quiet; filled and breathing in the alert color; only
-  // the outline lit (inside dim) when the alert is in some districts only; gray without data.
+  // The region's map, split into districts. Quiet: dim green. Whole region under alert: every
+  // district filled and breathing in the alert color. Alert in some districts: those light up, each
+  // in its own level's color (a district with only a community / town under alert: half as bright),
+  // the rest stay dark gray. No data: gray.
   void drawIcon(LGFX_Sprite& s, uint32_t c, uint32_t now) {
-    uint32_t fill, edge;
-    if (stale()) {
-      fill = C_TRACK, edge = C_DIM;
-    } else if (state_ == NONE) {
-      fill = lerpc(C_BG, c, 60), edge = lerpc(C_BG, c, 200);
-    } else {
-      uint32_t period = level_ == YELLOW ? 2000 : state_ == PARTIAL ? 2400 : 1300;  // faster for red
-      float w = 0.5f - 0.5f * cosf((now - t0_) % period * 2 * (float)M_PI / period);  // 0..1..0
-      if (state_ == PARTIAL) fill = lerpc(C_BG, c, 40 + (int)(50 * w)), edge = c;
-      else fill = lerpc(C_BG, c, 130 + (int)(125 * w)), edge = lerpc(c, 0xFFFFFF, (int)(60 * w));
+    if (!shape_) {  // no map for this region: a plain disc
+      s.fillSmoothCircle(CX, IY - YO, 26, col(c));
+      return;
     }
-    if (shape_) {
-      drawShape(s, *shape_, fill, edge);
-    } else {  // no outline for this region: a plain disc
-      s.fillSmoothCircle(CX, IY - YO, 26, col(edge));
-      s.fillSmoothCircle(CX, IY - YO, 24, col(fill));
+    const float wRed = wave(now, 1300), wYel = wave(now, 2000);
+    const int n = shape_->count, marked = strlen(raions_);
+    for (int i = 0; i < n; i++) {
+      uint32_t fill, edge;
+      char m = state_ == FULL ? (level_ == YELLOW ? 'Y' : 'R')
+               : state_ == PARTIAL ? (marked == n ? raions_[i] : '?') : '.';
+      if (stale()) {
+        fill = C_TRACK, edge = C_DIM;
+      } else if (state_ == NONE) {
+        fill = lerpc(C_BG, c, 55), edge = lerpc(C_BG, c, 170);
+      } else if (m == '.') {
+        fill = lerpc(C_BG, C_DIM, 60), edge = lerpc(C_BG, C_DIM, 140);
+      } else if (m == '?') {  // districts unknown (no token / names not matched): the whole map, dim
+        fill = lerpc(C_BG, c, 40 + (int)(50 * wRed)), edge = c;
+      } else {
+        bool red = m == 'R' || m == 'r';
+        uint32_t mc = red ? C_RED : C_YELLOW;
+        float w = red ? wRed : wYel;
+        if (m == 'R' || m == 'Y') fill = lerpc(C_BG, mc, 130 + (int)(125 * w)), edge = lerpc(mc, 0xFFFFFF, (int)(60 * w));
+        else fill = lerpc(C_BG, mc, 60 + (int)(60 * w)), edge = mc;
+      }
+      drawRaion(s, *shape_, shape_->raions[i], fill, edge);
     }
+  }
+
+  float wave(uint32_t now, uint32_t period) const {  // 0..1..0, slow breathing
+    return 0.5f - 0.5f * cosf((now - t0_) % period * 2 * (float)M_PI / period);
   }
 
   // Anti-aliased even-odd fill, integers only (no FPU on the C3): per row 4 sub-scanlines with exact
   // horizontal coverage, x in 1/16 px. Pixels on the border (partly covered or next to an
-  // uncovered one) get the edge color, so the outline comes for free. ~3 ms for 84x62.
-  static void coverRow(const OblastShape& o, int y, uint8_t* out) {
+  // uncovered one) get the edge color, so every district gets its outline for free.
+  static void coverRow(const uint8_t* d, int y, int w, uint8_t* out) {
     uint16_t acc[BOX_W + 1] = {0};  // 4 sub-rows x 64 = 256 = fully covered
-    const uint8_t* d = o.data;
-    const int rings = d[0], w16 = o.w * 16;
+    const int rings = d[0], w16 = w * 16;
     for (int k = 0; k < 4; k++) {
       const int yc = y * 16 + k * 4 + 2;  // vertices sit at pixel centers (+8)
       int32_t xs[48];
@@ -288,10 +307,10 @@ class AirAlertWidget : public Widget {
         if (ia == ib) { acc[ia] += (xb - xa) * 4; continue; }
         acc[ia] += (16 - (xa & 15)) * 4;
         for (int x = ia + 1; x < ib; x++) acc[x] += 64;
-        if (ib < o.w) acc[ib] += (xb & 15) * 4;
+        if (ib < w) acc[ib] += (xb & 15) * 4;
       }
     }
-    for (int x = 0; x < o.w; x++) out[x] = acc[x] > 255 ? 255 : acc[x];
+    for (int x = 0; x < w; x++) out[x] = acc[x] > 255 ? 255 : acc[x];
   }
 
   static uint16_t px565(uint32_t c) {  // RGB888 -> RGB565 byte-swapped, as the frame buffer holds it
@@ -299,16 +318,18 @@ class AirAlertWidget : public Widget {
     return __builtin_bswap16(v);
   }
 
-  static void drawShape(LGFX_Sprite& s, const OblastShape& o, uint32_t fill, uint32_t edge) {
-    const int ox = CX - o.w / 2, oy = IY - o.h / 2;  // screen coords
-    uint8_t buf[3][BOX_W] = {};
+  // One district, only within its bounding box (+1 row of context above / below for the outline).
+  static void drawRaion(LGFX_Sprite& s, const OblastShape& o, const RaionShape& r, uint32_t fill, uint32_t edge) {
+    const int ox = CX - o.w / 2, oy = IY - o.h / 2;  // screen coords of the region box
+    uint8_t buf[3][BOX_W];
     uint8_t *prev = buf[0], *cur = buf[1], *next = buf[2];
-    coverRow(o, 0, cur);
+    memset(prev, 0, BOX_W);
+    coverRow(r.data, r.y0, o.w, cur);
     const uint16_t fill16 = px565(fill);
-    for (int y = 0; y < o.h; y++) {
-      if (y + 1 < o.h) coverRow(o, y + 1, next);
+    for (int y = r.y0; y <= r.y1; y++) {
+      if (y + 1 <= r.y1) coverRow(r.data, y + 1, o.w, next);
       else memset(next, 0, BOX_W);
-      for (int x = 0; x < o.w; x++) {
+      for (int x = r.x0; x <= r.x1; x++) {
         const uint8_t c = cur[x];
         if (!c) continue;
         bool border = c < 240 || prev[x] < 128 || next[x] < 128 || (x > 0 && cur[x - 1] < 128) ||
@@ -356,5 +377,5 @@ class AirAlertWidget : public Widget {
   long sinceSec_ = -1, drawnMin_ = -2;
   uint32_t sinceAt_ = 0, updatedMs_ = 0, t0_ = 0, lastFrame_ = 0;
   const OblastShape* shape_ = nullptr;
-  char threat_[64] = "", areas_[160] = "";
+  char threat_[64] = "", areas_[160] = "", raions_[16] = "";
 };
